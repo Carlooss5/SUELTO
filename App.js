@@ -469,9 +469,31 @@ export default function App() {
       setIsBotTyping(false);
     }, 1200); 
   };
+  // Interruptor Personal <-> Business (bidireccional)
+  const handleToggleMode = () => {
+    if (isHapticEnabled) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    if (appMode === 'business') {
+      // Business -> Personal: libre, sin PIN
+      setShowGatekeeper(false);
+      setGatekeeperPin('');
+      setCurrentUser({ name: finalUserName, role: 'admin' });
+      setAppMode('personal');
+      return;
+    }
+    // Personal -> Business: siempre exige identificación
+    if (!hasCompletedBusinessSetup) {
+      setTeamSetupStep('decision');
+      setTeamMode(null);
+      setShowTeamOnboarding(true);
+    } else {
+      setGatekeeperPin('');
+      setShowGatekeeper(true);
+    }
+  };
   const [panicPin, setPanicPin] = useState('');
   const appState = useRef(AppState.currentState);
   const backgroundTime = useRef(null);
+  const wentToBackground = useRef(false);
 
   // Detector de Segundo Plano (Privacidad y Auto-Lock)
   useEffect(() => {
@@ -498,11 +520,20 @@ export default function App() {
           }
         }
       }
+      // Gatekeeper obligatorio al volver a primer plano en Modo Negocio
+      if (nextAppState === 'background') wentToBackground.current = true;
+      if (nextAppState === 'active' && wentToBackground.current) {
+        wentToBackground.current = false;
+        if (appMode === 'business') {
+          setGatekeeperPin('');
+          setShowGatekeeper(true);
+        }
+      }
       appState.current = nextAppState;
     });
 
     return () => subscription.remove();
-  }, [isPinEnabled, autoLockSetting, isBiometricEnabled]);
+  }, [isPinEnabled, autoLockSetting, isBiometricEnabled, appMode]);
 
   // Detectar si el móvil tiene huella o FaceID al arrancar
   useEffect(() => {
@@ -1179,10 +1210,10 @@ const handlePinPress = (digit) => {
 
         {/* PANTALLA 3: DASHBOARD DINÁMICO (PERSONAL / BUSINESS) */}
         {currentScreen === 'Dashboard' && (
-          <View style={[styles.dashboardContainer, { backgroundColor: theme.bg }]}>
+          <View style={[styles.dashboardContainer, { backgroundColor: theme.bg, paddingHorizontal: 0, paddingTop: 0 }]}>
             <ScrollView 
               showsVerticalScrollIndicator={false}
-              contentContainerStyle={{ paddingBottom: 20 }}
+              contentContainerStyle={{ paddingBottom: 20, paddingHorizontal: 24, paddingTop: 38 }}
               style={{ flex: 1 }}
             >
               
@@ -1197,27 +1228,9 @@ const handlePinPress = (digit) => {
                     <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
                       <TouchableOpacity 
                         style={{ flexDirection: 'row', alignItems: 'center', backgroundColor: theme.cardBg, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 6, borderWidth: 1, borderColor: theme.cardBorder }}
-                        onPress={() => {
-                          if (isHapticEnabled) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                          LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                          
-                          if (appMode === 'personal') {
-                            if (!hasCompletedBusinessSetup) {
-                              // Primera vez: Lanza el Onboarding Maestro
-                              setTeamSetupStep('decision');
-                              setTeamMode(null);
-                              setShowTeamOnboarding(true);
-                            } else {
-                              // Rutina diaria: Lanza el Gatekeeper (Teclado Numérico)
-                              setShowGatekeeper(true);
-                              setGatekeeperPin('');
-                            }
-                          } else {
-                            // Volver al modo Personal
-                            setAppMode('personal');
-                            setCurrentUser({ name: finalUserName, role: 'admin' });
-                          }
-                        }}
+                        onPress={handleToggleMode}
+                        activeOpacity={0.7}
+                        hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
                       >
                         <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: theme.accent, marginRight: 6 }} />
                         <Text style={{ color: theme.accent, fontSize: 11, fontWeight: '900', letterSpacing: 0.5 }}>
@@ -1955,7 +1968,8 @@ const handlePinPress = (digit) => {
             </ScrollView>
 
             {/* BOTÓN DE MEJORAR PLAN FLOTANTE (Tematizado) */}
-            <View style={[styles.dashBottom, { backgroundColor: theme.bg }]}>
+            {userPlan !== 'business' && (
+            <View style={[styles.dashBottom, { backgroundColor: theme.bg, paddingHorizontal: 24 }]}>
               <TouchableOpacity style={[styles.upgradeBtn, { backgroundColor: theme.accent, shadowColor: theme.accent }]} onPress={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); setCurrentScreen('Plans'); }} activeOpacity={0.9}>
                 <View style={styles.upgradeBtnInner}>
                   <View style={[styles.upgradeIconBox, { backgroundColor: theme.bg }]}>
@@ -1969,6 +1983,7 @@ const handlePinPress = (digit) => {
               </TouchableOpacity>
               <Text style={styles.slogan}>Gestiona tu efectivo, gestiona tu libertad</Text>
             </View>
+            )}
 
           </View>
         )}
@@ -3264,6 +3279,7 @@ const handlePinPress = (digit) => {
       {/* PANTALLA DE PLANES */}
       {currentScreen === 'Plans' && (
         <View style={styles.settingsScreenContainer}>
+          <ScrollView showsVerticalScrollIndicator={false} nestedScrollEnabled contentContainerStyle={{ paddingBottom: 0 }}>
           <View style={[styles.settingsHeader, { marginBottom: 10 }]}>
             <TouchableOpacity 
               onPress={() => {
@@ -3281,6 +3297,8 @@ const handlePinPress = (digit) => {
 
           <ScrollView 
             horizontal 
+            nestedScrollEnabled
+            style={{ height: Dimensions.get('window').height - 150, flexGrow: 0 }}
             showsHorizontalScrollIndicator={false} 
             contentContainerStyle={styles.plansScrollContainer}
             snapToInterval={Dimensions.get('window').width * 0.82 + 16}
@@ -3437,6 +3455,7 @@ const handlePinPress = (digit) => {
                 </TouchableOpacity>
               )}
             </View>
+          </ScrollView>
           </ScrollView>
         </View>
       )}  
@@ -4486,7 +4505,7 @@ const handlePinPress = (digit) => {
 
       {/* --- MODAL PERSONALIZADO: INVITAR MIEMBRO --- */}
       <Modal animationType="fade" transparent={true} visible={inviteModalVisible} onRequestClose={() => setInviteModalVisible(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.8)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.98)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
           <View style={{ width: '100%', maxWidth: 380, backgroundColor: theme.cardBg, borderRadius: 24, borderWidth: 1, borderColor: theme.cardBorder, padding: 24, alignItems: 'center' }}>
             <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(37, 211, 102, 0.15)', justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
               <Ionicons name="logo-whatsapp" size={34} color="#25D366" />
@@ -4519,7 +4538,7 @@ const handlePinPress = (digit) => {
 
       {/* --- MODAL PERSONALIZADO: CAMBIAR DE CUENTA --- */}
       <Modal animationType="fade" transparent={true} visible={accountSwitchModal} onRequestClose={() => setAccountSwitchModal(false)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.8)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.98)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
           <View style={{ width: '100%', maxWidth: 380, backgroundColor: theme.cardBg, borderRadius: 24, borderWidth: 1, borderColor: theme.cardBorder, padding: 24, alignItems: 'center' }}>
             <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: theme.iconBg, justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
               <Ionicons name="people-circle-outline" size={36} color={theme.accent} />
@@ -4554,7 +4573,7 @@ const handlePinPress = (digit) => {
 
       {/* --- MODAL PERSONALIZADO: BAJAR DE PLAN --- */}
       <Modal animationType="fade" transparent={true} visible={downgradeModal.visible} onRequestClose={() => setDowngradeModal(prev => ({ ...prev, visible: false }))}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.8)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.98)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
           <View style={{ width: '100%', maxWidth: 380, backgroundColor: '#0f172a', borderRadius: 24, borderWidth: 1, borderColor: 'rgba(196, 138, 118, 0.35)', padding: 24, alignItems: 'center' }}>
             <View style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: 'rgba(244, 67, 54, 0.15)', justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
               <Ionicons name="trending-down" size={30} color="#F44336" />
@@ -4584,7 +4603,7 @@ const handlePinPress = (digit) => {
       </Modal>
       {/* --- OVERLAY NATIVO DE BLOQUEO / CREACIÓN DE PIN (RESTAURADO) --- */}
       {(lockMode === 'setup' || lockMode === 'panic-setup' || lockMode === 'unlock') && (
-        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#111A42', zIndex: 9998, justifyContent: 'center', alignItems: 'center' }]}>
+        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#111A42', zIndex: 9998, elevation: 9998, justifyContent: 'center', alignItems: 'center' }]}>
           <SafeAreaView style={{ flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' }}>
             
             <Ionicons name={lockMode === 'unlock' ? "lock-closed" : "keypad"} size={45} color="#C48A76" style={{ marginBottom: 20 }} />
@@ -4678,7 +4697,7 @@ const handlePinPress = (digit) => {
 
       {/* --- GATEKEEPER: TECLADO TPV DE ACCESO --- */}
       {showGatekeeper && (
-        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#0F172A', zIndex: 9998, justifyContent: 'center', alignItems: 'center' }]}>
+        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#0F172A', zIndex: 9999, elevation: 9999, justifyContent: 'center', alignItems: 'center' }]}>
           <SafeAreaView style={{ flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' }}>
             <Ionicons name="keypad" size={50} color="#059669" style={{ marginBottom: 24 }} />
             <Text style={{ color: '#FFFFFF', fontSize: 24, fontWeight: '900', letterSpacing: 1, marginBottom: 12 }}>SISTEMA TPV</Text>
@@ -4916,7 +4935,7 @@ const styles = StyleSheet.create({
   historyDivider: { width: '100%', height: 1, backgroundColor: 'rgba(216, 216, 218, 0.1)' },
   historyDate: { fontSize: 10, color: '#94A3B8', marginTop: 4, fontWeight: '500' },
   
-  modalOverlay: { flex: 1, backgroundColor: 'rgba(17, 26, 66, 0.8)', justifyContent: 'flex-end' },
+  modalOverlay: { flex: 1, backgroundColor: 'rgba(17, 26, 66, 0.98)', justifyContent: 'flex-end' },
   modalContent: { backgroundColor: '#111A42', borderTopLeftRadius: 30, borderTopRightRadius: 30, padding: 24, paddingBottom: Platform.OS === 'ios' ? 40 : 24, height: '80%', borderWidth: 1, borderColor: 'rgba(216, 216, 218, 0.1)' },
   modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24 },
   toggleContainer: { flex: 1, flexDirection: 'row', backgroundColor: 'rgba(216, 216, 218, 0.05)', borderRadius: 12, padding: 4, marginRight: 16 },
@@ -4945,8 +4964,8 @@ const styles = StyleSheet.create({
   conceptInput: { flex: 1, color: '#D8D8DA', fontSize: 15 },
   historyConcept: { color: '#D8D8DA', fontSize: 14, fontWeight: '700', marginBottom: 2, letterSpacing: 0.2 },
 
-  settingsOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.4)' },
-  settingsMenu: { position: 'absolute', top: 90, right: 24, width: 280, backgroundColor: 'rgba(17, 26, 66, 0.98)', borderRadius: 20, paddingVertical: 12, paddingHorizontal: 10, borderWidth: 1, borderColor: 'rgba(196, 138, 118, 0.2)', shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.5, shadowRadius: 15, elevation: 15 }, 
+  settingsOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.85)' },
+  settingsMenu: { position: 'absolute', top: 90, right: 24, width: 280, backgroundColor: '#111A42', borderRadius: 20, paddingVertical: 12, paddingHorizontal: 10, borderWidth: 1, borderColor: 'rgba(196, 138, 118, 0.2)', shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.5, shadowRadius: 15, elevation: 15 }, 
   settingsBtn: { flexDirection: 'row', alignItems: 'center', paddingVertical: 16, paddingHorizontal: 16, borderRadius: 12 }, 
   settingsIcon: { marginRight: 16 }, 
   settingsBtnText: { color: '#D8D8DA', fontSize: 17, fontWeight: '500', letterSpacing: 0.3 }, 
@@ -4978,7 +4997,7 @@ const styles = StyleSheet.create({
   numpadBtnText: { fontSize: 32, fontWeight: '500', color: '#D8D8DA' },
   lockCancelBtn: { marginTop: 30, padding: 10 },
   lockCancelText: { color: '#94A3B8', fontSize: 16, fontWeight: '700' },
-  infoModalOverlay: { flex: 1, backgroundColor: 'rgba(17, 26, 66, 0.85)', justifyContent: 'center', alignItems: 'center', padding: 24 },
+  infoModalOverlay: { flex: 1, backgroundColor: 'rgba(17, 26, 66, 0.98)', justifyContent: 'center', alignItems: 'center', padding: 24 },
   infoModalContent: { width: '100%', backgroundColor: '#12264C', borderRadius: 24, padding: 24, borderWidth: 1, borderColor: 'rgba(216, 216, 218, 0.1)', shadowColor: '#000', shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.5, shadowRadius: 20, elevation: 10 },
   infoModalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 16 },
   infoModalTitle: { fontSize: 20, fontWeight: '800', color: '#D8D8DA', marginBottom: 12, letterSpacing: 0.5 },
@@ -5023,7 +5042,7 @@ const styles = StyleSheet.create({
   emptyStateBox: { alignItems: 'center', justifyContent: 'center', paddingVertical: 20, backgroundColor: 'rgba(216, 216, 218, 0.02)', borderRadius: 16, borderWidth: 1, borderColor: 'rgba(216, 216, 218, 0.05)' },
   emptyStateText: { color: '#64748B', fontSize: 13, fontWeight: '500', marginTop: 8 },
   plansScrollContainer: { paddingHorizontal: 24, paddingVertical: 10, alignItems: 'center' },
-  planCard: { width: Dimensions.get('window').width * 0.82, height: '94%', borderRadius: 24, padding: 24, marginRight: 16, borderWidth: 2, justifyContent: 'space-between' },
+  planCard: { width: Dimensions.get('window').width * 0.82, height: '98%', borderRadius: 24, padding: 24, marginRight: 16, borderWidth: 2, justifyContent: 'space-between' },
   planHeader: { marginBottom: 20 },
   planTitle: { fontFamily: TITLE_FONT, fontSize: 16, fontWeight: '800', letterSpacing: 2.4, marginBottom: 8 },
   planPrice: { fontSize: 40, fontWeight: '800', color: '#D8D8DA', marginBottom: 4 },
