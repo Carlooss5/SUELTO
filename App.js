@@ -18,14 +18,15 @@ import {
   StatusBar,
   AppState,
   Linking,
-  Dimensions
+  Dimensions,
+  PanResponder
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useEventListener } from 'expo';
 import { BlurView } from 'expo-blur';
 import { useAudioPlayer } from 'expo-audio';
 import { useVideoPlayer, VideoView } from 'expo-video';
-import { Swipeable, GestureHandlerRootView } from 'react-native-gesture-handler';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { FontAwesome5, Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import * as ScreenOrientation from 'expo-screen-orientation';
@@ -54,6 +55,73 @@ const CURRENCIES = [
   { id: 'PEN', name: 'Sol peruano', symbol: 'S/' },
   { id: 'UYU', name: 'Peso uruguayo', symbol: '$' },
 ];
+
+// --- FILA DESLIZABLE (sustituye a Swipeable, eliminado en gesture-handler 3.x) ---
+const SWIPE_ACTION_WIDTH = 87;
+const Swipeable = ({ children, renderRightActions, backgroundColor = '#111A42', borderRadius = 20 }) => {
+  const translateX = useRef(new Animated.Value(0)).current;
+  const offset = useRef(0);
+
+  const snapTo = (toValue) => {
+    offset.current = toValue;
+    Animated.spring(translateX, { toValue, useNativeDriver: true, bounciness: 0 }).start();
+  };
+
+  const panResponder = useRef(PanResponder.create({
+    onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dx) > 10 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
+    onPanResponderMove: (_, g) => {
+      const next = Math.max(-SWIPE_ACTION_WIDTH, Math.min(0, offset.current + g.dx));
+      translateX.setValue(next);
+    },
+    onPanResponderRelease: (_, g) => {
+      const final = offset.current + g.dx;
+      snapTo(final < -SWIPE_ACTION_WIDTH / 2 ? -SWIPE_ACTION_WIDTH : 0);
+    },
+    onPanResponderTerminate: () => snapTo(0),
+  })).current;
+
+  return (
+    <View style={{ overflow: 'hidden' }}>
+      {/* La acción solo se hace visible al deslizar (la tarjeta es semitransparente) */}
+      <Animated.View
+        pointerEvents="box-none"
+        style={{
+          position: 'absolute', top: 0, bottom: 0, right: 0, flexDirection: 'row',
+          opacity: translateX.interpolate({ inputRange: [-SWIPE_ACTION_WIDTH, -12, 0], outputRange: [1, 0.6, 0], extrapolate: 'clamp' })
+        }}
+      >
+        {renderRightActions && renderRightActions()}
+      </Animated.View>
+      {/* Fondo opaco para que el botón rojo no se transparente bajo el saldo */}
+      <Animated.View style={{ transform: [{ translateX }], backgroundColor, borderRadius }} {...panResponder.panHandlers}>
+        {children}
+      </Animated.View>
+    </View>
+  );
+};
+
+// Tipografía de títulos principales (fuentes del sistema, sin dependencias extra)
+const TITLE_FONT = Platform.select({ ios: 'Avenir Next', android: 'sans-serif-medium', default: 'System' });
+const TITLE_STYLE = {
+  fontFamily: TITLE_FONT,
+  fontWeight: '800',
+  letterSpacing: 3.2,
+  textTransform: 'uppercase',
+  textShadowColor: 'rgba(196, 138, 118, 0.35)',
+  textShadowOffset: { width: 0, height: 1 },
+  textShadowRadius: 8,
+};
+
+// Billetes de euro (independiente del plan del usuario)
+const EURO_IMAGES = {
+  5: require('./assets/euro_5.png'),
+  10: require('./assets/euro_10.png'),
+  20: require('./assets/euro_20.png'),
+  50: require('./assets/euro_50.png'),
+  100: require('./assets/euro_100.png'),
+  200: require('./assets/euro_200.png'),
+  500: require('./assets/euro_500.png'),
+};
 
 // --- MOTOR DE ODÓMETRO PREMIUM ---
 const Odometer = ({ value }) => {
@@ -162,7 +230,12 @@ function SplashOverlay({ fadeAnim, onFinished }) {
 
 export default function App() {
   const [appReady, setAppReady] = useState(false);
-  const [currentScreen, setCurrentScreen] = useState('Auth'); 
+  const [currentScreen, setCurrentScreenRaw] = useState('Auth'); 
+  // Todo cambio de pantalla pasa por aquí para animarse suavemente
+  const setCurrentScreen = (screen) => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setCurrentScreenRaw(screen);
+  };
   const fadeAnim = useRef(new Animated.Value(1)).current;
   const isActivityReady = useActivityReady();
   const cashSound = useAudioPlayer(require('./assets/cash_sound.mp3'));
@@ -180,16 +253,6 @@ export default function App() {
   const [isEditingCurrencies, setIsEditingCurrencies] = useState(false);
 
   const [deposits, setDeposits] = useState([]);
-
-  const EURO_IMAGES = {
-    5: require('./assets/euro_5.png'),
-    10: require('./assets/euro_10.png'),
-    20: require('./assets/euro_20.png'),
-    50: require('./assets/euro_50.png'),
-    100: require('./assets/euro_100.png'),
-    200: require('./assets/euro_200.png'),
-    500: require('./assets/euro_500.png'),
-  };
 
   const [activeDeposit, setActiveDeposit] = useState({
     name: '',
@@ -260,6 +323,9 @@ export default function App() {
   const [enteredPin, setEnteredPin] = useState('');
   // --- ESTADO DE SUSCRIPCIÓN (Simulado) ---
   const [userPlan, setUserPlan] = useState('basic'); // Puede ser: 'basic', 'premium' o 'business'
+  const [downgradeModal, setDowngradeModal] = useState({ visible: false, title: '', message: '', cancelText: '', confirmText: '', targetPlan: 'basic' });
+  const [accountSwitchModal, setAccountSwitchModal] = useState(false);
+  const [inviteModalVisible, setInviteModalVisible] = useState(false);
   const [customAlert, setCustomAlert] = useState({ visible: false, title: '', message: '', type: 'success' });
   const [activeBalanceIndex, setActiveBalanceIndex] = useState(0);
   const [activeChartIndex, setActiveChartIndex] = useState(0);
@@ -275,12 +341,15 @@ export default function App() {
   const [registerSales, setRegisterSales] = useState(0); 
   const [registerExpenses, setRegisterExpenses] = useState(0); 
   const [registerCountedNotes, setRegisterCountedNotes] = useState({ 500: 0, 200: 0, 100: 0, 50: 0, 20: 0, 10: 0, 5: 0 }); 
-  const [registerStep, setRegisterStep] = useState(1); 
+  const [registerStep, setRegisterStep] = useState(1);
+  const [registerBaseAmount, setRegisterBaseAmount] = useState(''); // Fondo inicial tecleado directamente (ej: 300)
+  const [registerHistory, setRegisterHistory] = useState([]); // Cierres archivados
   
   // --- 💼 ESTADOS BUSINESS: QUICK ACTIONS TPV ---
   const [isQuickActionVisible, setIsQuickActionVisible] = useState(false);
   const [quickActionType, setQuickActionType] = useState('sale'); // 'sale' o 'expense'
   const [quickActionAmount, setQuickActionAmount] = useState('');
+  const [quickActionConcept, setQuickActionConcept] = useState(''); // Proveedor / concepto del pago
   
   // --- 💼 ESTADOS BUSINESS: MOTOR ANALÍTICO ---
   const [businessChartTimeframe, setBusinessChartTimeframe] = useState('month'); // 'month' o 'week'
@@ -306,7 +375,7 @@ export default function App() {
 // --- ESTADOS: CENTRO DE AYUDA Y BOT ---
   const initialBotOptions = [
     'Olvidé mi código PIN',
-    '¿Qué es el PIN de Pánico?',
+    '¿Qué es el PIN de pánico?',
     'Problemas con la biometría',
     '¿Mis datos se guardan en la nube?',
     '¿Cómo elimino un depósito?',
@@ -370,14 +439,14 @@ export default function App() {
 
       if (option === 'Olvidé mi código PIN') {
         botResponse = 'Por privacidad y seguridad, nosotros no guardamos tu PIN en ningún servidor. Si no lo recuerdas, tendrás que ir a los Ajustes de tu móvil, borrar los datos de la app y volver a configurarla. (Tus depósitos se pondrán a 0).';
-      } else if (option === '¿Qué es el PIN de Pánico?') {
+      } else if (option === '¿Qué es el PIN de pánico?') {
         botResponse = 'Es un código falso. Si alguien te obliga a abrir la app bajo presión, introduces ese PIN y la app se abrirá simulando estar vacía, borrando todos tus depósitos al instante para proteger tu información.';
       } else if (option === 'Problemas con biometría') {
         botResponse = 'Asegúrate de tener la huella o FaceID activado en los ajustes de tu teléfono. Si el sensor falla, la app siempre te pedirá tu PIN de 4 dígitos como respaldo.';
       } else if (option === '¿Mis datos se guardan en la nube?') {
         botResponse = 'No, predeterminadamente se guardan únicamente en este dispositivo. Para acceder a esta función y poder traspasar tus datos de un dispositivo a otro, incluso en caso de pérdida, debes obtener Suelto PREMIUM o BUSINESS .';
       } else if (option === '¿Cómo elimino un depósito?') {
-        botResponse = 'Es muy sencillo. Ve a la pantalla "Mis Depósitos" y mantén el dedo pulsado (pulsación larga) sobre el depósito que quieras borrar. Aparecerá un aviso de seguridad para confirmar la eliminación.';
+        botResponse = 'Es muy sencillo. Ve a la pantalla "Mis depósitos" y mantén el dedo pulsado (pulsación larga) sobre el depósito que quieras borrar. Aparecerá un aviso de seguridad para confirmar la eliminación.';
       } else if (option === '¿Puedo añadir más divisas?') {
         botResponse = '¡Por supuesto! La selección de divisas no es definitiva. Podrás editar las monedas con las que operas en cualquier momento desde el menú principal de la app.';
       } else if (option === '¿Cómo exporto mis movimientos?') {
@@ -551,7 +620,7 @@ const handlePinPress = (digit) => {
             setPanicPin(current);
             setLockMode('none');
             setEnteredPin('');
-            setCustomAlert({ visible: true, title: 'PIN de Pánico Activo', message: 'Si introduces este código, tus depósitos se borrarán al instante.', type: 'success' });
+            setCustomAlert({ visible: true, title: 'PIN de pánico activo', message: 'Si introduces este código, tus depósitos se borrarán al instante.', type: 'success' });
           } else {
             if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
             setCustomAlert({ visible: true, title: 'Error', message: 'Los códigos no coinciden.', type: 'error' });
@@ -572,7 +641,7 @@ const handlePinPress = (digit) => {
             if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success); 
           } else {
             if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-            setCustomAlert({ visible: true, title: 'Acceso Denegado', message: 'PIN incorrecto.', type: 'error' });
+            setCustomAlert({ visible: true, title: 'Acceso denegado', message: 'PIN incorrecto.', type: 'error' });
             setEnteredPin('');
           }
         }
@@ -608,12 +677,12 @@ const handlePinPress = (digit) => {
   };
 
   const openTermsAndConditions = () => {
-    Alert.alert("Documento Legal", "Aquí se abrirá el PDF con los Términos.");
+    Alert.alert("Documento legal", "Aquí se abrirá el PDF con los términos.");
   };
 
   const handleAuth = () => {
     if (!isLogin && !termsAccepted) {
-      Alert.alert("Acción Requerida", "Acepta los Términos y Condiciones para continuar.");
+      Alert.alert("Acción requerida", "Acepta los términos y condiciones para continuar.");
       return;
     }
 
@@ -665,6 +734,27 @@ const handlePinPress = (digit) => {
     if (hour >= 5 && hour < 12) return 'Buenos días';
     if (hour >= 12 && hour < 19) return 'Buenas tardes';
     return 'Buenas noches';
+  };
+
+  // --- INVITACIÓN DE MIEMBROS (WhatsApp) ---
+  const getInviteMessage = () => {
+    const vaultName = activeDeposit.name || 'mi bóveda';
+    const code = String(activeDeposit.id || '').slice(-6).toUpperCase();
+    return `¡Únete a mi bóveda "${vaultName}" en SUELTO! 💸 Gestionemos el efectivo juntos.${code ? ` Código de invitación: ${code}` : ''}`;
+  };
+  const sendInviteWhatsApp = async () => {
+    const text = encodeURIComponent(getInviteMessage());
+    try {
+      await Linking.openURL(`whatsapp://send?text=${text}`);
+    } catch (e) {
+      // WhatsApp no instalado: abrimos la versión web
+      try {
+        await Linking.openURL(`https://wa.me/?text=${text}`);
+      } catch (err) {
+        setCustomAlert({ visible: true, title: 'NO SE PUDO ABRIR', message: 'No hemos podido abrir WhatsApp en este dispositivo.', type: 'error' });
+      }
+    }
+    setInviteModalVisible(false);
   };
 
   const toggleBalance = () => {
@@ -838,6 +928,41 @@ const handlePinPress = (digit) => {
     }, 1500);
   };
 
+// --- MOTOR DE CAJA (BUSINESS) ---
+  const BILL_DENOMS = [500, 200, 100, 50, 20, 10, 5];
+  const roundMoney = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const nowTimeStamp = () => {
+    const d = new Date();
+    const pad = (n) => n.toString().padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
+  // Fondo inicial: importe tecleado directamente, o en su defecto el desglose de billetes
+  const getRegisterBase = () => {
+    const direct = parseFloat(registerBaseAmount) || 0;
+    if (direct > 0) return roundMoney(direct);
+    return BILL_DENOMS.reduce((sum, denom) => sum + denom * (registerBaseNotes[denom] || 0), 0);
+  };
+  // Lo que debería haber en caja ahora mismo: fondo + ventas - pagos
+  const getRegisterTheoretical = () =>
+    roundMoney(getRegisterBase() + (parseFloat(registerSales) || 0) - (parseFloat(registerExpenses) || 0));
+  const getCountedTotal = () =>
+    BILL_DENOMS.reduce((sum, denom) => sum + denom * (registerCountedNotes[denom] || 0), 0);
+
+  // Texto del corrector inteligente ante un descuadre
+  const buildCorrectorHint = (difference, currencySymbol) => {
+    const absDiff = Math.abs(difference);
+    const isSurplus = difference > 0;
+    const isExactBill = BILL_DENOMS.includes(absDiff);
+    if (isExactBill) {
+      return isSurplus
+        ? `💡 Tienes exactamente un billete de ${absDiff}${currencySymbol} de más. ¿Olvidaste anotar una venta o cobraste de más a un cliente?`
+        : `💡 Falta exactamente un billete de ${absDiff}${currencySymbol}. Revisa si se ha traspapelado en el cajón o si olvidaste registrar un pago a un proveedor.`;
+    }
+    return isSurplus
+      ? `💡 Tienes ${absDiff.toFixed(2)}${currencySymbol} de más en la caja. Revisa si olvidaste anotar alguna venta rápida o si diste mal un cambio.`
+      : `💡 Faltan ${absDiff.toFixed(2)}${currencySymbol} en la caja. Asegúrate de haber anotado todos los pagos del día o revisa si diste cambio de más.`;
+  };
+
 // --- LÓGICA DINÁMICA DE GRÁFICOS ---
   const getFlowData = () => {
     let totalIn = 0;
@@ -871,7 +996,7 @@ const handlePinPress = (digit) => {
     const perc = Math.round((amount / goal) * 100);
     return { 
       id: mainDep.id, 
-      name: mainDep.name || 'Bóveda Principal', 
+      name: mainDep.name || 'Bóveda principal', 
       perc: Math.min(perc, 100), 
       amount, 
       goal,
@@ -968,7 +1093,7 @@ const handlePinPress = (digit) => {
                   <TouchableOpacity style={[styles.checkbox, termsAccepted && styles.checkboxChecked]} onPress={() => setTermsAccepted(!termsAccepted)} activeOpacity={0.8}>
                     {termsAccepted && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
                   </TouchableOpacity>
-                  <Text style={styles.termsText}>Acepto los <Text style={styles.termsLink} onPress={openTermsAndConditions}>Términos, Condiciones y Política de Privacidad</Text></Text>
+                  <Text style={styles.termsText}>Acepto los <Text style={styles.termsLink} onPress={openTermsAndConditions}>términos, condiciones y política de privacidad</Text></Text>
                 </View>
               )}
 
@@ -1157,7 +1282,7 @@ const handlePinPress = (digit) => {
               {appMode === 'personal' ? (
                 /* --- LAYOUT 1: MODO PERSONAL (El de siempre, pero teñido) --- */
                 <>
-                  {/* 1. Mis Depósitos */}
+                  {/* 1. Mis depósitos */}
                   <TouchableOpacity 
                     style={[styles.premiumCard, { flexDirection: 'row', alignItems: 'center', padding: 20, marginTop: 2, backgroundColor: theme.cardBg, borderWidth: 1, borderColor: theme.cardBorder }]}
                     onPress={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); setCurrentScreen('DepositsList'); }}
@@ -1243,7 +1368,7 @@ const handlePinPress = (digit) => {
                         }}
                       >
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                          <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '600' }}>Progreso de Bóvedas</Text>
+                          <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '600' }}>Progreso de bóvedas</Text>
                           {userPlan !== 'basic' && <View style={{backgroundColor: theme.iconBg, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8}}><Text style={{color: theme.accent, fontSize: 10, fontWeight: 'bold'}}>EDITAR META</Text></View>}
                         </View>
                         
@@ -1266,7 +1391,7 @@ const handlePinPress = (digit) => {
 
                       {/* GRÁFICO 3: ECOSISTEMA */}
                       <View style={{ width: Dimensions.get('window').width - 48, paddingHorizontal: 24 }}>
-                        <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '600', marginBottom: 12 }}>Distribución del Efectivo</Text>
+                        <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '600', marginBottom: 12 }}>Distribución del efectivo</Text>
                         
                         {distData.length === 0 ? (
                           <Text style={{ color: theme.textSub, fontSize: 12, textAlign: 'center', marginTop: 10 }}>Ingresa efectivo para ver tu distribución.</Text>
@@ -1391,14 +1516,14 @@ const handlePinPress = (digit) => {
                                
                                // Construimos el Ticket de Auditoría
                                let auditTrail = report.log && report.log.length > 0
-                                 ? '\n\n📝 REGISTRO DE OPERACIONES:\n' + report.log.map(op => `• ${op.time} | ${op.user} | ${op.type === 'sale' ? '+' : '-'}${op.amount}${currencySymbol}`).join('\n')
+                                 ? '\n\n📝 REGISTRO DE OPERACIONES:\n' + report.log.map(op => `• ${op.time} | ${op.user} | ${op.type === 'sale' ? '+' : '-'}${op.amount}${currencySymbol}${op.concept ? ' (' + op.concept + ')' : ''}`).join('\n')
                                  : '\n\n📝 REGISTRO: No hubo ventas ni pagos.';
 
                                let alertMsg = `Apertura por: ${report.openedBy || 'Desconocido'}\nCierre por: ${report.employeeName} a las ${report.time}\n`;
 
                                alertMsg += report.difference === 0 
-                                 ? `\nCaja Cuadrada a la perfección.` 
-                                 : `\n⚠️ Se ha detectado un ${isSurplus ? 'SOBRANTE' : 'FALTANTE'} de ${absDiff.toFixed(2)}${currencySymbol}.\n\nCaja Teórica: ${report.theoretical} ${currencySymbol}\nCaja Real Contada: ${report.actual} ${currencySymbol}`;
+                                 ? `\nCaja cuadrada a la perfección.` 
+                                 : `\n⚠️ Se ha detectado un ${isSurplus ? 'SOBRANTE' : 'FALTANTE'} de ${absDiff.toFixed(2)}${currencySymbol}.\n\nCaja teórica: ${report.theoretical} ${currencySymbol}\nCaja Real Contada: ${report.actual} ${currencySymbol}`;
 
                                alertMsg += auditTrail; // Pegamos el ticket al final
 
@@ -1493,7 +1618,7 @@ const handlePinPress = (digit) => {
                           return (
                             <View style={{ backgroundColor: theme.cardBg, borderRadius: 20, padding: 16, borderWidth: 1, borderColor: theme.cardBorder, height: 210 }}>
                               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-                                <Text style={{color: theme.textMain, fontSize: 14, fontWeight: '800'}}>Ingresos VS Gastos</Text>
+                                <Text style={{color: theme.textMain, fontSize: 14, fontWeight: '800'}}>Ingresos vs gastos</Text>
                                 <TouchableOpacity 
                                   style={{ backgroundColor: theme.iconBg, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, flexDirection: 'row', alignItems: 'center' }}
                                   onPress={() => {
@@ -1521,23 +1646,29 @@ const handlePinPress = (digit) => {
                                 <View style={{ flex: 1, flexDirection: 'row', justifyContent: 'space-around', alignItems: 'flex-end', paddingBottom: 15, paddingLeft: 8 }}>
                                   {data.map((col, idx) => {
                                     // Alturas relativas al máximo real
-                                    const heightIn = Math.max((col.in / maxVal) * 100, 2); 
-                                    const heightOut = Math.max((col.out / maxVal) * 100, 2);
+                                    const heightIn = col.in > 0 ? Math.max((col.in / maxVal) * 100, 3) : 0; 
+                                    const heightOut = col.out > 0 ? Math.max((col.out / maxVal) * 100, 3) : 0;
 
                                     return (
                                       /* Flexbox corregido: alignItems: 'flex-end' ancla las barras a la línea inferior */
                                       <View key={`chart-col-${idx}`} style={{ alignItems: 'flex-end', height: '100%', justifyContent: 'center', flexDirection: 'row', width: isWeek ? 16 : 30 }}>
                                         {/* Barra Ingreso */}
-                                        <View style={{ width: isWeek ? 6 : 12, height: `${heightIn}%`, backgroundColor: theme.accent, borderTopLeftRadius: 4, borderTopRightRadius: 4, marginRight: 2 }} />
+                                        <View style={{ width: isWeek ? 7 : 12, height: `${heightIn}%`, backgroundColor: theme.accent, opacity: 0.95, borderTopLeftRadius: 6, borderTopRightRadius: 6, marginRight: 3 }} />
                                         {/* Barra Gasto */}
-                                        <View style={{ width: isWeek ? 6 : 12, height: `${heightOut}%`, backgroundColor: '#F44336', borderTopLeftRadius: 4, borderTopRightRadius: 4 }} />
+                                        <View style={{ width: isWeek ? 7 : 12, height: `${heightOut}%`, backgroundColor: '#F44336', opacity: 0.85, borderTopLeftRadius: 6, borderTopRightRadius: 6 }} />
                                         <Text style={{position: 'absolute', bottom: -15, fontSize: 9, color: theme.textSub, width: 30, textAlign: 'center', left: isWeek ? -7 : 0}}>{labels[idx]}</Text>
                                       </View>
                                     );
                                   })}
-                                  <View style={{ position: 'absolute', bottom: 15, left: 0, right: 0, height: 1, backgroundColor: theme.cardBorder }} />
+                                  {/* Líneas guía sutiles (50 % y 100 %) */}
+                                  <View pointerEvents="none" style={{ position: 'absolute', top: 5, left: 0, right: 0, height: 1, backgroundColor: theme.cardBorder, opacity: 0.35 }} />
+                                  <View pointerEvents="none" style={{ position: 'absolute', top: '45%', left: 0, right: 0, height: 1, backgroundColor: theme.cardBorder, opacity: 0.35 }} />
+                                  <View style={{ position: 'absolute', bottom: 15, left: 0, right: 0, height: 1.5, backgroundColor: theme.cardBorder }} />
                                 </View>
                               </View>
+                              {data.every(d => d.in === 0 && d.out === 0) && (
+                                <Text style={{ color: theme.textSub, fontSize: 11, textAlign: 'center', marginTop: 6 }}>Aún no hay movimientos en este periodo.</Text>
+                              )}
 
                             </View>
                           );
@@ -1551,7 +1682,7 @@ const handlePinPress = (digit) => {
                           {/* --- AUDITORÍA A: ESCUDO FISCAL (IVA) --- */}
                           <View style={{ height: 210, backgroundColor: theme.cardBg, borderWidth: 1, borderColor: theme.cardBorder, borderRadius: 20, padding: 16 }}>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
-                              <Text style={{color: theme.textMain, fontSize: 14, fontWeight: '800'}}>Escudo Fiscal (Estimación IVA)</Text>
+                              <Text style={{color: theme.textMain, fontSize: 14, fontWeight: '800'}}>Escudo fiscal (estimación IVA)</Text>
                               <Ionicons name="shield-checkmark" size={18} color={theme.accent} />
                             </View>
                             
@@ -1605,7 +1736,7 @@ const handlePinPress = (digit) => {
                           {/* --- AUDITORÍA B: TENDENCIA DE DESCUADRES --- */}
                           <View style={{ height: 210, backgroundColor: theme.cardBg, borderWidth: 1, borderColor: theme.cardBorder, borderRadius: 20, padding: 16 }}>
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-                              <Text style={{color: theme.textMain, fontSize: 14, fontWeight: '800'}}>Precisión de Cierres</Text>
+                              <Text style={{color: theme.textMain, fontSize: 14, fontWeight: '800'}}>Precisión de cierres</Text>
                               <Ionicons name="analytics" size={18} color={theme.accent} />
                             </View>
                             
@@ -1715,6 +1846,7 @@ const handlePinPress = (digit) => {
                         if (!isRegisterOpen) {
                           setRegisterStep(1);
                           setRegisterBaseNotes({ 500: 0, 200: 0, 100: 0, 50: 0, 20: 0, 10: 0, 5: 0 });
+                          setRegisterBaseAmount('');
                           setRegisterSales(0);
                           setRegisterExpenses(0);
                           setCurrentScreen('CashRegisterClose');
@@ -1747,6 +1879,7 @@ const handlePinPress = (digit) => {
                           if(isHapticEnabled) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                           setQuickActionType('sale');
                           setQuickActionAmount('');
+                          setQuickActionConcept('');
                           setIsQuickActionVisible(true);
                         }}
                       >
@@ -1769,6 +1902,7 @@ const handlePinPress = (digit) => {
                           if(isHapticEnabled) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                           setQuickActionType('expense');
                           setQuickActionAmount('');
+                          setQuickActionConcept('');
                           setIsQuickActionVisible(true);
                         }}
                       >
@@ -1793,7 +1927,7 @@ const handlePinPress = (digit) => {
                       <View style={{width: 44, height: 44, borderRadius: 22, backgroundColor: theme.iconBg, justifyContent: 'center', alignItems: 'center', marginBottom: 12}}>
                         <Ionicons name="layers-outline" size={24} color={theme.accent} />
                       </View>
-                      <Text style={{color: theme.textMain, fontWeight: '800', fontSize: 14}}>Mis Cajas</Text>
+                      <Text style={{color: theme.textMain, fontWeight: '800', fontSize: 14}}>Mis cajas</Text>
                       <Text style={{color: theme.textSub, fontSize: 10, marginTop: 4}}>Gestionar bóvedas</Text>
                     </TouchableOpacity>
 
@@ -1856,6 +1990,13 @@ const handlePinPress = (digit) => {
               <Text style={[styles.depositsTitle, { color: theme.textMain }]}>MIS DEPÓSITOS</Text>
             </View>
 
+            {/* Marca de agua decorativa (rellena el espacio libre con pocos ítems) */}
+            <View pointerEvents="none" style={styles.depositsWatermark}>
+              <Ionicons name="cash-outline" size={220} color={theme.accent} style={{ opacity: 0.05, transform: [{ rotate: '-12deg' }] }} />
+              <Ionicons name="logo-usd" size={90} color={theme.accent} style={{ position: 'absolute', top: 30, right: 30, opacity: 0.04 }} />
+              <Ionicons name="cash-outline" size={110} color={theme.accent} style={{ position: 'absolute', bottom: 150, left: 10, opacity: 0.04, transform: [{ rotate: '14deg' }] }} />
+            </View>
+
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.depositsListScroll}>
               {activeDeposits.length === 0 ? (
                 <View style={{alignItems: 'center', marginTop: 60}}>
@@ -1866,11 +2007,12 @@ const handlePinPress = (digit) => {
                   </Text>
                 </View>
               ) : (
-                activeDeposits.map((deposit) => {
+                [...activeDeposits].reverse().map((deposit) => {
                   const currency = CURRENCIES.find(c => c.id === deposit.currencyId);
                   return (
                     <View key={deposit.id}>
                     <Swipeable 
+                      backgroundColor={theme.bg}
                       overshootRight={false}
                       renderRightActions={() => (
                         <TouchableOpacity 
@@ -2023,7 +2165,7 @@ const handlePinPress = (digit) => {
                       setCurrentScreen('Plans');
                     } else {
                       if (isHapticEnabled) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-                      Alert.alert("Invitar miembro", "Generando enlace encriptado seguro...\nPodrás enviarlo por WhatsApp o Email.");
+                      setInviteModalVisible(true);
                     }
                   }}
                 >
@@ -2158,7 +2300,7 @@ const handlePinPress = (digit) => {
               
               {/* --- FASE 1: APERTURA (FONDO DE CAJA) --- */}
               {registerStep === 1 && (() => {
-                const totalBase = [500, 200, 100, 50, 20, 10, 5].reduce((sum, denom) => sum + (denom * registerBaseNotes[denom]), 0);
+                const totalBase = getRegisterBase();
                 const hasBaseMoney = totalBase > 0;
                 
                 return (
@@ -2169,7 +2311,7 @@ const handlePinPress = (digit) => {
                     </View>
                     
                     <Text style={{ color: theme.textSub, fontSize: 13, fontWeight: '800', letterSpacing: 1.5, marginBottom: 8 }}>PASO 1: APERTURA</Text>
-                    <Text style={{ color: theme.textMain, fontSize: 22, fontWeight: '700', textAlign: 'center', marginBottom: 8 }}>Fondo de Caja Inicial</Text>
+                    <Text style={{ color: theme.textMain, fontSize: 22, fontWeight: '700', textAlign: 'center', marginBottom: 8 }}>Fondo de caja inicial</Text>
                     <Text style={{ color: theme.textSub, fontSize: 14, textAlign: 'center', marginBottom: 30, paddingHorizontal: 20, lineHeight: 20 }}>
                       Indica el desglose exacto de los billetes con los que abres la caja hoy (cambio disponible).
                     </Text>
@@ -2180,6 +2322,29 @@ const handlePinPress = (digit) => {
                         {totalBase.toFixed(2)} <Text style={{ fontSize: 30 }}>{CURRENCIES.find(c => c.id === (activeDeposits[0]?.currencyId || 'EUR'))?.symbol || '€'}</Text>
                       </Text>
                     </View>
+
+                    {/* Importe base directo (ej: 300 €) */}
+                    <View style={{ width: '100%', backgroundColor: theme.cardBg, borderWidth: 1, borderColor: registerBaseAmount ? theme.accent : theme.cardBorder, borderRadius: 20, padding: 20, marginBottom: 16 }}>
+                      <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '800', letterSpacing: 1, marginBottom: 12 }}>IMPORTE BASE DE LA CAJA</Text>
+                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <Text style={{ color: theme.accent, fontSize: 28, fontWeight: '900', marginRight: 12 }}>{CURRENCIES.find(c => c.id === (activeDeposits[0]?.currencyId || 'EUR'))?.symbol || '€'}</Text>
+                        <TextInput
+                          style={{ flex: 1, color: theme.accent, fontSize: 32, fontWeight: 'bold', padding: 0, margin: 0 }}
+                          keyboardType="decimal-pad"
+                          placeholder="300.00"
+                          placeholderTextColor={theme.textSub}
+                          value={registerBaseAmount}
+                          onChangeText={(val) => {
+                            const clean = val.replace(',', '.').replace(/[^0-9.]/g, '');
+                            setRegisterBaseAmount(clean);
+                            // Importe directo y desglose son excluyentes
+                            if (clean) setRegisterBaseNotes({ 500: 0, 200: 0, 100: 0, 50: 0, 20: 0, 10: 0, 5: 0 });
+                          }}
+                          selectionColor={theme.accent}
+                        />
+                      </View>
+                    </View>
+                    <Text style={{ color: theme.textSub, fontSize: 12, textAlign: 'center', marginBottom: 16 }}>o desglosa los billetes de la caja:</Text>
 
                     {/* Contadores de Billetes (Fondo de Caja) */}
                     <View style={{ width: '100%', marginBottom: 30 }}>
@@ -2192,7 +2357,7 @@ const handlePinPress = (digit) => {
                           <View key={`base-calc-${denom}`} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: theme.cardBg, borderWidth: 1, borderColor: count > 0 ? theme.accent : theme.cardBorder, borderRadius: 16, padding: 12, marginBottom: 10 }}>
                             <View style={{ flexDirection: 'row', alignItems: 'center' }}>
                               {currentCurrencyId === 'EUR' && EURO_IMAGES[denom] ? (
-                                <Image source={EURO_IMAGES[denom]} style={{ width: 50, height: 28, resizeMode: 'contain', borderRadius: 4, marginRight: 12 }} />
+                                <Image source={EURO_IMAGES[denom]} style={{ width: 80, height: 44, resizeMode: 'contain', borderRadius: 4, marginRight: 12 }} />
                               ) : (
                                 <View style={{ width: 50, height: 28, backgroundColor: theme.iconBg, borderRadius: 4, justifyContent: 'center', alignItems: 'center', marginRight: 12 }}>
                                   <Text style={{ color: theme.accent, fontSize: 12, fontWeight: 'bold' }}>{denom}</Text>
@@ -2206,7 +2371,7 @@ const handlePinPress = (digit) => {
                                 style={{ width: 36, height: 36, justifyContent: 'center', alignItems: 'center', backgroundColor: count > 0 ? theme.iconBg : 'transparent', borderRadius: 8 }}
                                 onPress={() => {
                                   if (isHapticEnabled) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                                  if (count > 0) setRegisterBaseNotes(prev => ({ ...prev, [denom]: count - 1 }));
+                                  if (count > 0) { setRegisterBaseAmount(''); setRegisterBaseNotes(prev => ({ ...prev, [denom]: count - 1 })); }
                                 }}
                               >
                                 <Ionicons name="remove" size={20} color={count > 0 ? theme.accent : theme.textSub} />
@@ -2216,7 +2381,7 @@ const handlePinPress = (digit) => {
                                 style={{ width: 36, height: 36, justifyContent: 'center', alignItems: 'center', backgroundColor: theme.iconBg, borderRadius: 8 }}
                                 onPress={() => {
                                   if (isHapticEnabled) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                                  setRegisterBaseNotes(prev => ({ ...prev, [denom]: count + 1 }));
+                                  setRegisterBaseAmount(''); setRegisterBaseNotes(prev => ({ ...prev, [denom]: count + 1 }));
                                 }}
                               >
                                 <Ionicons name="add" size={20} color={theme.accent} />
@@ -2249,6 +2414,9 @@ const handlePinPress = (digit) => {
                         const now = new Date();
                         setRegisterOpenTime(`${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`);
                         setRegisterOpenedBy(currentUser.name);
+                        // Consolidamos el fondo como importe base (evita ambigüedad con el desglose)
+                        setRegisterBaseAmount(String(totalBase));
+                        setRegisterBaseNotes({ 500: 0, 200: 0, 100: 0, 50: 0, 20: 0, 10: 0, 5: 0 });
                         setRegisterLog([]); // Limpiamos el historial para el nuevo turno
                         setIsRegisterOpen(true);
                         // Volvemos al Dashboard
@@ -2264,7 +2432,7 @@ const handlePinPress = (digit) => {
                       }}
                     >
                       <Text style={{ color: hasBaseMoney ? theme.bg : theme.textSub, fontSize: 16, fontWeight: '800', letterSpacing: 0.5 }}>
-                        {hasBaseMoney ? 'CONFIRMAR Y ABRIR CAJA' : 'AÑADE BILLETES DE FONDO'}
+                        {hasBaseMoney ? 'CONFIRMAR Y ABRIR CAJA' : 'INDICA EL FONDO INICIAL'}
                       </Text>
                     </TouchableOpacity>
 
@@ -2281,7 +2449,7 @@ const handlePinPress = (digit) => {
                   </View>
                   
                   <Text style={{ color: theme.textSub, fontSize: 13, fontWeight: '800', letterSpacing: 1.5, marginBottom: 8 }}>PASO 2: OPERACIONES</Text>
-                  <Text style={{ color: theme.textMain, fontSize: 22, fontWeight: '700', textAlign: 'center', marginBottom: 8 }}>Flujo de Caja</Text>
+                  <Text style={{ color: theme.textMain, fontSize: 22, fontWeight: '700', textAlign: 'center', marginBottom: 8 }}>Flujo de caja</Text>
                   <Text style={{ color: theme.textSub, fontSize: 14, textAlign: 'center', marginBottom: 30, paddingHorizontal: 20, lineHeight: 20 }}>
                     Introduce el total de ventas cobradas en efectivo y los pagos realizados hoy a proveedores.
                   </Text>
@@ -2322,9 +2490,9 @@ const handlePinPress = (digit) => {
 
                   {/* Resumen Teórico Calculado en Tiempo Real */}
                   <View style={{ width: '100%', flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(216,216,218,0.03)', padding: 16, borderRadius: 16, marginBottom: 30, borderWidth: 1, borderColor: 'rgba(216, 216, 218, 0.05)' }}>
-                     <Text style={{ color: theme.textSub, fontSize: 13, fontWeight: '600' }}>Caja Teórica Esperada:</Text>
+                     <Text style={{ color: theme.textSub, fontSize: 13, fontWeight: '600' }}>Caja teórica esperada:</Text>
                      <Text style={{ color: theme.textMain, fontSize: 18, fontWeight: '800' }}>
-                        {(([500, 200, 100, 50, 20, 10, 5].reduce((sum, denom) => sum + (denom * registerBaseNotes[denom]), 0) + parseFloat(registerSales || 0) - parseFloat(registerExpenses || 0)).toFixed(2))} {CURRENCIES.find(c => c.id === (activeDeposits[0]?.currencyId || 'EUR'))?.symbol || '€'}
+                        {getRegisterTheoretical().toFixed(2)} {CURRENCIES.find(c => c.id === (activeDeposits[0]?.currencyId || 'EUR'))?.symbol || '€'}
                      </Text>
                   </View>
 
@@ -2360,10 +2528,11 @@ const handlePinPress = (digit) => {
               {/* --- FASE 3: EL CUADRE REAL (CONTEO DE BILLETES) --- */}
               {registerStep === 3 && (() => {
                 // Motor Matemático en Tiempo Real encapsulado
-                const baseTotal = [500, 200, 100, 50, 20, 10, 5].reduce((sum, denom) => sum + (denom * registerBaseNotes[denom]), 0);
-                const actualTotal = [500, 200, 100, 50, 20, 10, 5].reduce((sum, denom) => sum + (denom * registerCountedNotes[denom]), 0);
-                const theoreticalTotal = (baseTotal + parseFloat(registerSales || 0) - parseFloat(registerExpenses || 0));
-                const difference = actualTotal - theoreticalTotal;
+                const actualTotal = getCountedTotal();
+                const theoreticalTotal = getRegisterTheoretical();
+                const difference = roundMoney(actualTotal - theoreticalTotal);
+                const hasCounted = actualTotal > 0;
+                const regSymbol = CURRENCIES.find(c => c.id === (activeDeposits[0]?.currencyId || 'EUR'))?.symbol || '€';
                 
                 return (
                   <View style={{ width: '100%', alignItems: 'center', marginTop: 20 }}>
@@ -2397,6 +2566,11 @@ const handlePinPress = (digit) => {
                             {difference > 0 ? '+' : ''}{difference.toFixed(2)} {CURRENCIES.find(c => c.id === (activeDeposits[0]?.currencyId || 'EUR'))?.symbol || '€'}
                           </Text>
                         </View>
+                        {hasCounted && difference !== 0 && (
+                          <View style={{ marginTop: 16, paddingTop: 14, borderTopWidth: 1, borderTopColor: 'rgba(216, 216, 218, 0.1)' }}>
+                            <Text style={{ color: theme.textMain, fontSize: 13, lineHeight: 19 }}>{buildCorrectorHint(difference, regSymbol)}</Text>
+                          </View>
+                        )}
                       </View>
                     ) : (
                       <View style={{ width: '100%', backgroundColor: 'rgba(5, 150, 105, 0.05)', borderWidth: 1, borderColor: '#059669', borderRadius: 20, padding: 20, marginBottom: 30, alignItems: 'center' }}>
@@ -2422,7 +2596,7 @@ const handlePinPress = (digit) => {
                               
                               {/* 2. Condición arreglada: Mostramos imágenes SOLO si la divisa segura es EUR */}
                               {currentCurrencyId === 'EUR' && EURO_IMAGES[denom] ? (
-                                <Image source={EURO_IMAGES[denom]} style={{ width: 50, height: 28, resizeMode: 'contain', borderRadius: 4, marginRight: 12 }} />
+                                <Image source={EURO_IMAGES[denom]} style={{ width: 80, height: 44, resizeMode: 'contain', borderRadius: 4, marginRight: 12 }} />
                               ) : (
                                 /* Fallback Genérico para Dólares, Yenes, Libras, etc. */
                                 <View style={{ width: 50, height: 28, backgroundColor: theme.iconBg, borderRadius: 4, justifyContent: 'center', alignItems: 'center', marginRight: 12 }}>
@@ -2482,6 +2656,12 @@ const handlePinPress = (digit) => {
                         }}
                         activeOpacity={0.8}
                         onPress={() => {
+                          // 0. Hay que contar el dinero físico antes de cerrar
+                          if (!hasCounted) {
+                            if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                            setCustomAlert({ visible: true, title: 'CONTEO PENDIENTE', message: 'Cuenta los billetes que hay en la caja e introdúcelos antes de cerrar el turno.', type: 'error' });
+                            return;
+                          }
                           // 1. Transición suave inmediata al Dashboard
                           LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                           setCurrentScreen('Dashboard');
@@ -2511,6 +2691,26 @@ const handlePinPress = (digit) => {
                               
                               // LÓGICA DETECTIVESCO-CONTABLE
                               setIsRegisterOpen(false); // Cerramos el turno oficialmente
+
+                              // Archivamos el cierre en el historial de cajas (admin y empleado)
+                              setRegisterHistory(prev => [...prev, {
+                                id: Date.now().toString(),
+                                closedBy: currentUser.name,
+                                openedBy: registerOpenedBy,
+                                openedAt: registerOpenTime,
+                                closedAt: nowTimeStamp(),
+                                base: getRegisterBase(),
+                                sales: parseFloat(registerSales) || 0,
+                                expenses: parseFloat(registerExpenses) || 0,
+                                theoretical: theoreticalTotal,
+                                actual: actualTotal,
+                                difference: difference,
+                                log: registerLog
+                              }]);
+                              // Reseteamos el turno para el siguiente
+                              setRegisterSales(0);
+                              setRegisterExpenses(0);
+                              setRegisterBaseAmount('');
                               
                               // NOVEDAD: Si es empleado, guardamos el reporte confidencial en la bandeja del Jefe
                               if (currentUser.role === 'employee') {
@@ -2534,32 +2734,13 @@ const handlePinPress = (digit) => {
                               if (currentUser.role === 'admin' && difference !== 0) {
                                 const absDiff = Math.abs(difference);
                                 const isSurplus = difference > 0;
-                                const isExactBill = [500, 200, 100, 50, 20, 10, 5].includes(absDiff);
-                                const currencySymbol = CURRENCIES.find(c => c.id === (activeDeposits[0]?.currencyId || 'EUR'))?.symbol || '€';
-                                
+                                const currencySymbol = regSymbol;
+
                                 alertTitle = isSurplus ? 'SOBRANTE DETECTADO' : 'FALTANTE DETECTADO';
-                                
-                                let suggestion = '';
-                                if (isExactBill) {
-                                  suggestion = isSurplus 
-                                    ? `💡 Tienes exactamente un billete de ${absDiff}${currencySymbol} de más. ¿Olvidaste anotar una venta o cobraste de más a un cliente?` 
-                                    : `💡 Falta exactamente un billete de ${absDiff}${currencySymbol}. Revisa si se ha traspapelado en el cajón o si olvidaste registrar un pago a un proveedor.`;
-                                } else {
-                                  suggestion = isSurplus 
-                                    ? `💡 Tienes ${absDiff.toFixed(2)}${currencySymbol} de más en la caja. Revisa si olvidaste anotar alguna venta rápida o si diste mal un cambio.` 
-                                    : `💡 Faltan ${absDiff.toFixed(2)}${currencySymbol} en la caja. Asegúrate de haber anotado todos los pagos del día o revisa si diste cambio de más.`;
-                                }
-                                
+                                const suggestion = buildCorrectorHint(difference, currencySymbol);
+
                                 alertMessage = `El informe se ha archivado con un ${isSurplus ? 'exceso' : 'descuadre negativo'} de ${absDiff.toFixed(2)}${currencySymbol}.\n\n${suggestion}`;
                               }
-
-                              // Aparece la alerta final inteligente
-                              setCustomAlert({
-                                visible: true,
-                                title: alertTitle,
-                                message: alertMessage,
-                                type: (currentUser.role === 'employee' || difference === 0) ? 'success' : 'error'
-                              });
 
                               // Aparece la alerta final inteligente
                               setCustomAlert({
@@ -2606,16 +2787,33 @@ const handlePinPress = (digit) => {
               <Text style={styles.settingsSectionTitle}>PERFIL DEL USUARIO</Text>
               <View style={styles.settingsBlock}>
                 <View style={styles.settingsRow}>
-                  <Text style={styles.settingsRowLabel}>Editar nombre de usuario</Text>
+                  <Text style={[styles.settingsRowLabel, { flexShrink: 1, marginRight: 12 }]} numberOfLines={1} ellipsizeMode="tail">Editar nombre de usuario</Text>
                   <TextInput 
-                    style={styles.settingsTextInput} 
+                    style={[styles.settingsTextInput, { flexShrink: 1 }]}
+                    numberOfLines={1}
                     value={finalUserName} 
                     onChangeText={setFinalUserName} 
                     placeholderTextColor="#64748B"
                   />
                 </View>
                 <View style={styles.settingsDividerInternal} />
-                <TouchableOpacity style={styles.settingsRow} onPress={() => Alert.alert("Cambiar cuenta", "Redirigiendo a selección de cuenta...")}>
+                <TouchableOpacity style={styles.settingsRow} onPress={() => {
+                  if (userPlan === 'basic') {
+                    // Función exclusiva Premium / Business
+                    if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                    setCustomAlert({
+                      visible: true,
+                      title: 'FUNCIÓN PREMIUM',
+                      message: 'Cambiar de cuenta requiere el plan Premium o Business.\n\nMejora tu plan para gestionar varias cuentas desde la misma app.',
+                      type: 'error'
+                    });
+                    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                    setCurrentScreen('Plans');
+                  } else {
+                    if (isHapticEnabled) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+                    setAccountSwitchModal(true);
+                  }
+                }}>
                   <Text style={styles.settingsRowLabel}>Cambiar de cuenta</Text>
                   <Ionicons name="swap-horizontal" size={20} color="#C48A76" />
                 </TouchableOpacity>
@@ -2685,15 +2883,20 @@ const handlePinPress = (digit) => {
                     }
                   }}
                 >
-                  <Text style={[styles.settingsRowLabel, userPlan !== 'basic' && {color: '#C48A76', fontWeight: 'bold'}]}>EXPORTACIÓN DE DATOS (PDF/XLSX)</Text>
-                  <Ionicons name="document-text" size={20} color={userPlan !== 'basic' ? "#C48A76" : "#D8D8DA"} />
+                  <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', flexShrink: 1, marginRight: 12 }}>
+                    <Text style={[styles.settingsRowLabel, { flexShrink: 1 }, userPlan !== 'basic' && {color: '#C48A76', fontWeight: 'bold'}]} numberOfLines={1} ellipsizeMode="tail">EXPORTACIÓN DE DATOS</Text>
+                    <View style={{ marginLeft: 8, paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6, backgroundColor: 'rgba(196, 138, 118, 0.15)' }}>
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: '#C48A76' }}>PDF/XLSX</Text>
+                    </View>
+                  </View>
+                  <Ionicons name="document-text" size={20} color={userPlan !== 'basic' ? "#C48A76" : "#D8D8DA"} style={{ marginLeft: 'auto' }} />
                 </TouchableOpacity>
                 <View style={styles.settingsDividerInternal} />
                 <TouchableOpacity 
                   style={styles.settingsRow} 
                   onPress={() => {
                     Alert.alert(
-                      "Borrar Depósitos",
+                      "Borrar depósitos",
                       "¿Seguro que quieres eliminar TODO el historial y poner los depósitos a cero?",
                       [
                         { text: "Cancelar", style: "cancel" },
@@ -2737,7 +2940,7 @@ const handlePinPress = (digit) => {
             {(() => {
               // 1. Filtrar los movimientos según el alcance elegido
               let relevantHistory = [];
-              activedeposits.forEach(dep => {
+              activeDeposits.forEach(dep => {
                 if (exportScope === 'all' || exportScope === dep.id) {
                   if (dep.history) relevantHistory.push(...dep.history);
                 }
@@ -2745,9 +2948,6 @@ const handlePinPress = (digit) => {
 
               // 2. Coger los últimos 4 movimientos para el gráfico
               let chartData = relevantHistory.slice(0, 4);
-              if (chartData.length === 0) {
-                chartData = [{amount: 0, concept: '-'}, {amount: 0, concept: '-'}, {amount: 0, concept: '-'}, {amount: 0, concept: '-'}];
-              }
 
               // 3. Calcular el Eje Y (Valor Máximo)
               const maxAmount = Math.max(...chartData.map(d => d.amount), 100); // Mínimo 100 para evitar dividir por 0
@@ -2788,7 +2988,7 @@ const handlePinPress = (digit) => {
                     >
                       <Text style={{ color: exportScope === 'all' ? '#C48A76' : '#94A3B8', fontWeight: '600', fontSize: 13 }}>BALANCE GLOBAL</Text>
                     </TouchableOpacity>
-                    {activedeposits.map(dep => (
+                    {activeDeposits.map(dep => (
                       <TouchableOpacity 
                         key={`export-dep-${dep.id}`}
                         style={{ paddingHorizontal: 16, paddingVertical: 12, borderRadius: 12, borderWidth: 1, borderColor: exportScope === dep.id ? '#C48A76' : 'rgba(216, 216, 218, 0.1)', backgroundColor: exportScope === dep.id ? 'rgba(196, 138, 118, 0.15)' : 'transparent' }}
@@ -2848,7 +3048,7 @@ const handlePinPress = (digit) => {
                       }}
                     >
                       <View style={{flexDirection: 'row', alignItems: 'center'}}>
-                        <Text style={[styles.settingsRowLabel, userPlan !== 'business' && {color: '#64748B'}]}>Separación Fiscal (IVA)</Text>
+                        <Text style={[styles.settingsRowLabel, userPlan !== 'business' && {color: '#64748B'}]}>Separación fiscal (IVA)</Text>
                         {userPlan !== 'business' && <Ionicons name="lock-closed" size={14} color="#F44336" style={{marginLeft: 8}} />}
                       </View>
                       <Switch trackColor={{ false: 'rgba(216,216,218,0.1)', true: 'rgba(4,120,87,0.4)' }} thumbColor={exportIncludeTax ? '#059669' : '#64748B'} value={exportIncludeTax} disabled={true} />
@@ -2858,9 +3058,9 @@ const handlePinPress = (digit) => {
                   {/* 5. PREVISUALIZACIÓN DEL MOTOR GRÁFICO DINÁMICO */}
                   <Text style={[styles.settingsSectionTitle, {marginTop: 10}]}>5. PREVISUALIZACIÓN DEL REPORTE</Text>
                   <View style={{ backgroundColor: '#FFFFFF', borderRadius: 12, padding: 16, marginBottom: 30 }}>
-                    <Text style={{color: '#111A42', fontSize: 16, fontWeight: '900', marginBottom: 4}}>Reporte Financiero SUELTO</Text>
+                    <Text style={{color: '#111A42', fontSize: 16, fontWeight: '900', marginBottom: 4}}>Reporte financiero SUELTO</Text>
                     <Text style={{color: '#64748B', fontSize: 12, marginBottom: 20}}>
-                      {exportScope === 'all' ? 'Balance global' : (activedeposits.find(d => d.id === exportScope)?.name || 'Bóveda')} • {exportTimeRange === 'current_month' ? 'Mes actual' : exportTimeRange === 'last_month' ? 'Mes pasado' : 'Todo el año'}
+                      {exportScope === 'all' ? 'Balance global' : (activeDeposits.find(d => d.id === exportScope)?.name || 'Bóveda')} • {exportTimeRange === 'current_month' ? 'Mes actual' : exportTimeRange === 'last_month' ? 'Mes pasado' : 'Todo el año'}
                     </Text>
                     
                     {/* EJE Y (Ordenadas) y EJE X (Abscisas) */}
@@ -2878,7 +3078,7 @@ const handlePinPress = (digit) => {
                         
                         {chartData.map((data, index) => {
                           // Altura porcentual basada en el máximo (Mínimo 2% para que se vea algo)
-                          const barHeight = Math.max((data.amount / maxAmount) * 100, 2);
+                          const barHeight = data.amount > 0 ? Math.max((data.amount / maxAmount) * 100, 3) : 0;
                           const isIncome = data.type !== 'out'; // Si es retiro lo pintamos distinto
                           const barColor = exportFormat === 'excel' ? '#4CAF50' : (isIncome ? '#111A42' : '#C48A76');
 
@@ -2977,7 +3177,7 @@ const handlePinPress = (digit) => {
                   <>
                     <View style={styles.settingsDividerInternal} />
                     <View style={styles.settingsRow}>
-                      <Text style={[styles.settingsRowLabel, !isPinEnabled && {color: '#64748B'}]}>Desbloqueo Biométrico</Text>
+                      <Text style={[styles.settingsRowLabel, !isPinEnabled && {color: '#64748B'}]}>Desbloqueo biométrico</Text>
                       <Switch 
                         trackColor={{ false: '#12264C', true: 'rgba(196, 138, 118, 0.4)' }}
                         thumbColor={isBiometricEnabled ? '#C48A76' : '#64748B'}
@@ -3029,7 +3229,7 @@ const handlePinPress = (digit) => {
                       setAutoLockSetting(nextSetting);
                     }}>
                       <View style={{ flexDirection: 'row', alignItems: 'center' }}>
-                        <Text style={styles.settingsRowLabel}>Bloqueo Automático</Text>
+                        <Text style={styles.settingsRowLabel}>Bloqueo automático</Text>
                         <TouchableOpacity 
                           onPress={() => setIsAutoLockInfoVisible(true)} 
                           style={{ marginLeft: 6, marginTop: -8 }}
@@ -3049,7 +3249,7 @@ const handlePinPress = (digit) => {
                       setLockMode('panic-setup');
                     }}>
                       <View>
-                        <Text style={[styles.settingsRowLabel, { color: '#F44336' }]}>Configurar PIN de Pánico</Text>
+                        <Text style={[styles.settingsRowLabel, { color: '#F44336' }]}>Configurar PIN de pánico</Text>
                         <Text style={{color: '#64748B', fontSize: 12, marginTop: 4}}>Borrado total bajo amenaza</Text>
                       </View>
                       <Ionicons name="skull-outline" size={20} color="#F44336" />
@@ -3095,7 +3295,7 @@ const handlePinPress = (digit) => {
                 <Text style={styles.planDesc}>Funcional y seguro, pero restrictivo.</Text>
               </View>
               <ScrollView showsVerticalScrollIndicator={false} style={styles.planFeaturesScroll}>
-                <View style={styles.planFeatureRow}><Ionicons name="checkmark-circle" size={20} color="#94A3B8" /><Text style={styles.planFeatureText}>Seguridad estándar (PIN y Biometría)</Text></View>
+                <View style={styles.planFeatureRow}><Ionicons name="checkmark-circle" size={20} color="#94A3B8" /><Text style={styles.planFeatureText}>Seguridad estándar (PIN y biometría)</Text></View>
                 <View style={styles.planFeatureRow}><Ionicons name="checkmark-circle" size={20} color="#94A3B8" /><Text style={styles.planFeatureText}>Multidivisa local</Text></View>
                 
                 <Text style={[styles.planFeatureSubTitle, {color: '#F44336', marginTop: 12}]}>Limitaciones del plan:</Text>
@@ -3104,7 +3304,7 @@ const handlePinPress = (digit) => {
                 <View style={styles.planFeatureRow}><Ionicons name="alert-circle" size={20} color="#F44336" /><Text style={[styles.planFeatureText, {color: '#94A3B8'}]}>Datos 100% locales <Text style={{fontSize: 12}}>(Si extravías tu dispositivo, pierdes todo tu historial)</Text></Text></View>
                 <View style={styles.planFeatureRow}><Ionicons name="alert-circle" size={20} color="#F44336" /><Text style={[styles.planFeatureText, {color: '#94A3B8'}]}>Contiene anuncios publicitarios</Text></View>
                 <View style={styles.planFeatureRow}><Ionicons name="close-circle" size={20} color="#F44336" /><Text style={[styles.planFeatureText, {color: '#64748B', textDecorationLine: 'line-through'}]}>Gráficos avanzados y automatización</Text></View>
-                <View style={styles.planFeatureRow}><Ionicons name="close-circle" size={20} color="#F44336" /><Text style={[styles.planFeatureText, {color: '#64748B', textDecorationLine: 'line-through'}]}>FUNCIÓN "Cierre de Caja"</Text></View>
+                <View style={styles.planFeatureRow}><Ionicons name="close-circle" size={20} color="#F44336" /><Text style={[styles.planFeatureText, {color: '#64748B', textDecorationLine: 'line-through'}]}>FUNCIÓN "cierre de caja"</Text></View>
               </ScrollView>
               {userPlan === 'basic' ? (
                 <View style={[styles.planBtn, { backgroundColor: 'rgba(148, 163, 184, 0.2)' }]}>
@@ -3114,23 +3314,16 @@ const handlePinPress = (digit) => {
                 <TouchableOpacity 
                   style={[styles.planBtn, { backgroundColor: 'rgba(148, 163, 184, 0.2)' }]} 
                   onPress={() => {
-                    Alert.alert(
-                      "¿Bajar de plan?",
-                      userPlan === 'business' 
-                        ? "Perderás el Cierre de Caja, el Escáner IA y la sincronización en la nube. Tus datos quedarán atrapados solo en este dispositivo."
+                    setDowngradeModal({
+                      visible: true,
+                      title: '¿Bajar de plan?',
+                      message: userPlan === 'business' 
+                        ? "Perderás el cierre de caja, el escáner IA y la sincronización en la nube. Tus datos quedarán atrapados solo en este dispositivo."
                         : "Perderás las bóvedas ilimitadas, la sincronización en la nube y la automatización. Tus datos volverán a ser 100% locales.",
-                      [
-                        { text: "Me quedo", style: "cancel" },
-                        { 
-                          text: "Sí, bajar de plan", 
-                          style: "destructive",
-                          onPress: () => {
-                            setUserPlan('basic');
-                            if(isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                          }
-                        }
-                      ]
-                    );
+                      cancelText: 'Me quedo',
+                      confirmText: 'Sí, bajar de plan',
+                      targetPlan: 'basic'
+                    });
                   }}
                 >
                   <Text style={[styles.planBtnText, { color: '#94A3B8' }]}>VOLVER AL BÁSICO</Text>
@@ -3166,21 +3359,14 @@ const handlePinPress = (digit) => {
                   style={[styles.planBtn, { backgroundColor: '#C48A76' }]} 
                   onPress={() => {
                     if (userPlan === 'business') {
-                      Alert.alert(
-                        "¿Renunciar al modo Business?",
-                        "Perderás el Escáner IA, el Cierre de Caja profesional y la gestión fiscal de IVA. Tu cuenta volverá al modo personal.",
-                        [
-                          { text: "Mantener Business", style: "cancel" },
-                          { 
-                            text: "Bajar a Premium", 
-                            style: "destructive",
-                            onPress: () => {
-                              setUserPlan('premium');
-                              if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                            }
-                          }
-                        ]
-                      );
+                      setDowngradeModal({
+                        visible: true,
+                        title: '¿Renunciar al modo Business?',
+                        message: "Perderás el Escáner IA, el cierre de caja profesional y la gestión fiscal de IVA. Tu cuenta volverá al modo personal.",
+                        cancelText: 'Mantener Business',
+                        confirmText: 'Bajar a Premium',
+                        targetPlan: 'premium'
+                      });
                     } else {
                       // Subiendo desde Básico
                       setUserPlan('premium');
@@ -3215,8 +3401,8 @@ const handlePinPress = (digit) => {
               <ScrollView showsVerticalScrollIndicator={false} style={styles.planFeaturesScroll}>
                 <Text style={styles.planFeatureSubTitle}>TODO LO DE PREMIUM, y además:</Text>
                 
-                <View style={styles.planFeatureRow}><Ionicons name="scan-outline" size={20} color="#059669" /><Text style={styles.planFeatureText}>Escáner IA (OCR): Ingresos vs Gastos</Text></View>
-                <View style={styles.planFeatureRow}><Ionicons name="sync" size={20} color="#059669" /><Text style={styles.planFeatureText}>Interruptor Modo Profesional / Modo Personal</Text></View>
+                <View style={styles.planFeatureRow}><Ionicons name="scan-outline" size={20} color="#059669" /><Text style={styles.planFeatureText}>Escáner IA (OCR): ingresos vs gastos</Text></View>
+                <View style={styles.planFeatureRow}><Ionicons name="sync" size={20} color="#059669" /><Text style={styles.planFeatureText}>Interruptor modo profesional / modo personal</Text></View>
                 <View style={styles.planFeatureRow}><Ionicons name="people-outline" size={20} color="#059669" /><Text style={styles.planFeatureText}>Acceso multi-usuario con roles  (Jefe / Empleado)</Text></View>
                 <View style={styles.planFeatureRow}><Ionicons name="document-text-outline" size={20} color="#059669" /><Text style={styles.planFeatureText}>Gestión fiscal (bóveda de IVA separada)</Text></View>
                 <View style={styles.planFeatureRow}><Ionicons name="mail-outline" size={20} color="#059669" /><Text style={styles.planFeatureText}>Exportación contable directa y precisa para tu gestor</Text></View>
@@ -3287,7 +3473,7 @@ const handlePinPress = (digit) => {
                   <Ionicons name="chatbubbles" size={32} color="#4CAF50" />
                 </View>
                 <View style={styles.helpTextCol}>
-                  <Text style={styles.helpCardTitle}>Asistente Virtual</Text>
+                  <Text style={styles.helpCardTitle}>Asistente virtual</Text>
                   <Text style={styles.helpCardSub}>Respuestas inmediatas a dudas frecuentes (24/7)</Text>
                 </View>
                 <Ionicons name="chevron-forward" size={20} color="#64748B" />
@@ -3302,7 +3488,7 @@ const handlePinPress = (digit) => {
                   <Ionicons name="mail" size={32} color="#C48A76" />
                 </View>
                 <View style={styles.helpTextCol}>
-                  <Text style={styles.helpCardTitle}>Soporte por Correo</Text>
+                  <Text style={styles.helpCardTitle}>Soporte por correo</Text>
                   <Text style={styles.helpCardSub}>suelto.app@gmail.com. Te leemos y contestamos.</Text>
                 </View>
                 <Ionicons name="open-outline" size={20} color="#64748B" />
@@ -3695,7 +3881,7 @@ const handlePinPress = (digit) => {
             <Text style={[styles.settingsRowLabel, {marginBottom: 16, fontSize: 14, color: theme.textSub}]}>¿Qué divisa alojará este depósito?</Text>
             <View style={{flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 10}}>
               {selectedCurrencies.length === 0 ? (
-                <Text style={{color: '#F44336', fontSize: 13}}>Ve a "Mis Divisas" para añadir monedas primero.</Text>
+                <Text style={{color: '#F44336', fontSize: 13}}>Ve a "Mis divisas" para añadir monedas primero.</Text>
               ) : (
                 selectedCurrencies.map(curId => {
                   const c = CURRENCIES.find(x => x.id === curId);
@@ -3792,7 +3978,7 @@ const handlePinPress = (digit) => {
                 <Ionicons name="close" size={24} color="#64748B" />
               </TouchableOpacity>
             </View>
-            <Text style={styles.infoModalTitle}>Bloqueo Automático</Text>
+            <Text style={styles.infoModalTitle}>Bloqueo automático</Text>
             <Text style={styles.infoModalText}>
               Esta función protege tu información si olvidas cerrar la app. {'\n\n'}
               Si cambias a otra aplicación o apagas la pantalla, te volveremos a exigir tu PIN o biometría cuando regreses, respetando el tiempo de tolerancia que elijas.
@@ -3820,7 +4006,7 @@ const handlePinPress = (digit) => {
             {/* Header del Modal */}
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 24, paddingHorizontal: 4 }}>
               <Text style={{ color: theme.textMain, fontSize: 22, fontWeight: '900' }}>
-                {teamSetupStep === 'decision' ? 'Modelo de Trabajo' : teamSetupStep === 'master_pin' ? 'Seguridad Jefe' : teamSetupStep === 'local_setup' ? 'Terminal compartido' : 'Conexión en la nube'}
+                {teamSetupStep === 'decision' ? 'Modelo de trabajo' : teamSetupStep === 'master_pin' ? 'Seguridad jefe' : teamSetupStep === 'local_setup' ? 'Terminal compartido' : 'Conexión en la nube'}
               </Text>
               <TouchableOpacity 
                 onPress={() => {
@@ -3858,7 +4044,7 @@ const handlePinPress = (digit) => {
                         <Ionicons name="tablet-portrait" size={24} color={teamMode === 'local' ? theme.accent : theme.textMain} />
                       </View>
                       <View style={{ flex: 1 }}>
-                        <Text style={{ color: theme.textMain, fontSize: 16, fontWeight: '800', marginBottom: 2 }}>Terminal Compartido</Text>
+                        <Text style={{ color: theme.textMain, fontSize: 16, fontWeight: '800', marginBottom: 2 }}>Terminal compartido</Text>
                         <Text style={{ color: theme.accent, fontSize: 12, fontWeight: '700' }}>RECOMENDADO PARA COMERCIOS</Text>
                       </View>
                     </View>
@@ -3916,10 +4102,10 @@ const handlePinPress = (digit) => {
                   <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: theme.iconBg, justifyContent: 'center', alignItems: 'center', marginBottom: 12 }}>
                     <Ionicons name="key" size={32} color={theme.accent} />
                   </View>
-                  <Text style={{ color: theme.textMain, fontSize: 22, fontWeight: '800', marginBottom: 8 }}>Tu Llave Maestra</Text>
+                  <Text style={{ color: theme.textMain, fontSize: 22, fontWeight: '800', marginBottom: 8 }}>Tu llave maestra</Text>
                   <Text style={{ color: theme.textSub, fontSize: 14, textAlign: 'center', marginBottom: 16, paddingHorizontal: 20, lineHeight: 20 }}>
                     {tempMasterPin.length === 0 && !masterPin
-                      ? "Crea un PIN de 4 dígitos. Esta será tu llave exclusiva como Dueño para acceder a gráficas y ajustes."
+                      ? "Crea un PIN de 4 dígitos. Esta será tu llave exclusiva como dueño para acceder a gráficas y ajustes."
                       : "Repite tu PIN de 4 dígitos para confirmar."}
                   </Text>
 
@@ -3992,12 +4178,12 @@ const handlePinPress = (digit) => {
               {teamSetupStep === 'local_setup' && (
                 <View style={{ paddingBottom: 20 }}>
                   <Text style={{ color: theme.textSub, fontSize: 14, marginBottom: 24, lineHeight: 20 }}>
-                    Añade a tus empleados y asígnales un PIN de 4 dígitos. Lo usarán para desbloquear el terminal en Modo TPV.
+                    Añade a tus empleados y asígnales un PIN de 4 dígitos. Lo usarán para desbloquear el terminal en modo TPV.
                   </Text>
 
                   {/* Formulario Añadir */}
                   <View style={{ backgroundColor: theme.cardBg, borderWidth: 1, borderColor: theme.cardBorder, borderRadius: 20, padding: 20, marginBottom: 24 }}>
-                    <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '800', marginBottom: 8, marginLeft: 4 }}>Nombre del Empleado</Text>
+                    <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '800', marginBottom: 8, marginLeft: 4 }}>Nombre del empleado</Text>
                     <TextInput
                       style={{ backgroundColor: theme.bg, color: theme.textMain, borderRadius: 12, padding: 16, fontSize: 16, marginBottom: 16, borderWidth: 1, borderColor: theme.cardBorder, outlineStyle: 'none' }}
                       placeholder="Ej. Marcos"
@@ -4006,7 +4192,7 @@ const handlePinPress = (digit) => {
                       onChangeText={setNewEmpName}
                     />
 
-                    <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '800', marginBottom: 8, marginLeft: 4 }}>PIN de Acceso (4 dígitos)</Text>
+                    <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '800', marginBottom: 8, marginLeft: 4 }}>PIN de acceso (4 dígitos)</Text>
                     <TextInput
                       style={{ backgroundColor: theme.bg, color: theme.accent, borderRadius: 12, padding: 16, fontSize: 24, fontWeight: 'bold', letterSpacing: 8, marginBottom: 20, borderWidth: 1, borderColor: theme.cardBorder, outlineStyle: 'none', textAlign: 'center' }}
                       placeholder="••••"
@@ -4063,9 +4249,9 @@ const handlePinPress = (digit) => {
                   <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(33, 150, 243, 0.1)', justifyContent: 'center', alignItems: 'center', marginBottom: 20 }}>
                     <Ionicons name="cloud-upload" size={32} color="#2196F3" />
                   </View>
-                  <Text style={{ color: theme.textMain, fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 8 }}>Vincular Nuevo Dispositivo</Text>
+                  <Text style={{ color: theme.textMain, fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 8 }}>Vincular nuevo dispositivo</Text>
                   <Text style={{ color: theme.textSub, fontSize: 14, textAlign: 'center', marginBottom: 30, lineHeight: 20, paddingHorizontal: 10 }}>
-                    Pide a tu empleado que descargue SUELTO. En la pantalla de inicio, debe seleccionar "Conectar como Empleado" e introducir este código seguro:
+                    Pide a tu empleado que descargue SUELTO. En la pantalla de inicio, debe seleccionar "Conectar como empleado" e introducir este código seguro:
                   </Text>
 
                   {/* Código Falso (Placeholder UX) */}
@@ -4154,6 +4340,17 @@ const handlePinPress = (digit) => {
               />
             </View>
 
+            {quickActionType === 'expense' && (
+              <TextInput
+                style={{ width: '100%', color: theme.textMain, fontSize: 15, backgroundColor: theme.cardBg, borderWidth: 1, borderColor: theme.cardBorder, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12, marginBottom: 16 }}
+                placeholder="Proveedor o concepto (opcional)"
+                placeholderTextColor={theme.textSub}
+                value={quickActionConcept}
+                onChangeText={setQuickActionConcept}
+                maxLength={40}
+              />
+            )}
+
             <TouchableOpacity 
               style={{ 
                 width: '100%', 
@@ -4164,12 +4361,19 @@ const handlePinPress = (digit) => {
               disabled={!quickActionAmount}
               activeOpacity={0.8}
               onPress={() => {
-                const amount = parseFloat(quickActionAmount || 0);
+                const amount = roundMoney(parseFloat(quickActionAmount || 0));
                 if (amount > 0) {
+                  if (quickActionType === 'expense' && amount > getRegisterTheoretical()) {
+                    if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+                    setIsQuickActionVisible(false);
+                    setCustomAlert({ visible: true, title: 'PAGO SUPERIOR A LA CAJA', message: `En caja deberían quedar ${getRegisterTheoretical().toFixed(2)}${CURRENCIES.find(c => c.id === (activeDeposits[0]?.currencyId || 'EUR'))?.symbol || '€'}. No puedes pagar más de lo que hay.`, type: 'error' });
+                    return;
+                  }
+                  // Number(...) evita concatenar texto si el total se tecleó a mano
                   if (quickActionType === 'sale') {
-                    setRegisterSales(prev => prev + amount);
+                    setRegisterSales(prev => roundMoney((parseFloat(prev) || 0) + amount));
                   } else {
-                    setRegisterExpenses(prev => prev + amount);
+                    setRegisterExpenses(prev => roundMoney((parseFloat(prev) || 0) + amount));
                   }
 
                   // 🕵️‍♂️ AUDITORÍA: Fichamos quién hace el movimiento exacto
@@ -4178,9 +4382,12 @@ const handlePinPress = (digit) => {
                     id: Date.now().toString(),
                     type: quickActionType,
                     amount: amount,
+                    concept: quickActionConcept.trim(),
                     user: currentUser.name,
-                    time: `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}`
+                    time: nowTimeStamp(),
+                    date: now.toLocaleDateString('es-ES')
                   }]);
+                  setQuickActionConcept('');
                   
                   if (isHapticEnabled) {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
@@ -4242,7 +4449,8 @@ const handlePinPress = (digit) => {
         if (animType === 'blind_close') animConfig = { color: '#059669', bg: 'rgba(5, 150, 105, 0.2)', emoji: '🔒', text: 'TURNO CERRADO' };
 
         return (
-          <View style={[StyleSheet.absoluteFillObject, { justifyContent: 'center', alignItems: 'center', zIndex: 9999, backgroundColor: 'rgba(17, 26, 66, 0.92)' }]}>
+          <Modal transparent animationType="none" visible statusBarTranslucent onRequestClose={() => {}}>
+          <View pointerEvents="none" style={[StyleSheet.absoluteFillObject, { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(17, 26, 66, 0.85)' }]}>
             <Animated.View style={{ 
               alignItems: 'center',
               transform: [{ scale: popAnim }],
@@ -4272,8 +4480,108 @@ const handlePinPress = (digit) => {
               </Text>
             </Animated.View>
           </View>
+          </Modal>
         );
       })()}
+
+      {/* --- MODAL PERSONALIZADO: INVITAR MIEMBRO --- */}
+      <Modal animationType="fade" transparent={true} visible={inviteModalVisible} onRequestClose={() => setInviteModalVisible(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.8)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
+          <View style={{ width: '100%', maxWidth: 380, backgroundColor: theme.cardBg, borderRadius: 24, borderWidth: 1, borderColor: theme.cardBorder, padding: 24, alignItems: 'center' }}>
+            <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(37, 211, 102, 0.15)', justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
+              <Ionicons name="logo-whatsapp" size={34} color="#25D366" />
+            </View>
+            <Text style={{ color: theme.textMain, fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 8 }}>Invitar miembro</Text>
+            <Text style={{ color: theme.textSub, fontSize: 14, lineHeight: 20, textAlign: 'center', marginBottom: 16 }}>
+              Enviaremos este mensaje por WhatsApp. Podrás elegir el contacto antes de enviarlo.
+            </Text>
+            <View style={{ width: '100%', backgroundColor: theme.bg, borderRadius: 14, borderWidth: 1, borderColor: theme.cardBorder, padding: 14, marginBottom: 20 }}>
+              <Text style={{ color: theme.textMain, fontSize: 13, lineHeight: 19 }}>{getInviteMessage()}</Text>
+            </View>
+            <TouchableOpacity
+              style={{ width: '100%', backgroundColor: '#25D366', borderRadius: 14, paddingVertical: 14, flexDirection: 'row', justifyContent: 'center', alignItems: 'center', marginBottom: 10 }}
+              activeOpacity={0.85}
+              onPress={sendInviteWhatsApp}
+            >
+              <Ionicons name="logo-whatsapp" size={20} color="#0B1F14" style={{ marginRight: 8 }} />
+              <Text style={{ color: '#0B1F14', fontSize: 15, fontWeight: '800' }}>Enviar por WhatsApp</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ width: '100%', borderRadius: 14, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: theme.cardBorder }}
+              activeOpacity={0.85}
+              onPress={() => setInviteModalVisible(false)}
+            >
+              <Text style={{ color: theme.textSub, fontSize: 15, fontWeight: '700' }}>Cancelar</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* --- MODAL PERSONALIZADO: CAMBIAR DE CUENTA --- */}
+      <Modal animationType="fade" transparent={true} visible={accountSwitchModal} onRequestClose={() => setAccountSwitchModal(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.8)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
+          <View style={{ width: '100%', maxWidth: 380, backgroundColor: theme.cardBg, borderRadius: 24, borderWidth: 1, borderColor: theme.cardBorder, padding: 24, alignItems: 'center' }}>
+            <View style={{ width: 64, height: 64, borderRadius: 32, backgroundColor: theme.iconBg, justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
+              <Ionicons name="people-circle-outline" size={36} color={theme.accent} />
+            </View>
+            <Text style={{ color: theme.textMain, fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 12 }}>Cambiar de cuenta</Text>
+            <Text style={{ color: theme.textSub, fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: 24 }}>
+              Te llevaremos a la selección de cuenta para que entres con otro perfil. Tus datos quedan guardados y los encontrarás igual cuando vuelvas. ✨
+            </Text>
+            <TouchableOpacity
+              style={{ width: '100%', backgroundColor: theme.accent, borderRadius: 14, paddingVertical: 14, alignItems: 'center', marginBottom: 10 }}
+              activeOpacity={0.85}
+              onPress={() => {
+                setAccountSwitchModal(false);
+                if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+                setCurrentScreen('Auth');
+                setIsLogin(true);
+              }}
+            >
+              <Text style={{ color: theme.bg, fontSize: 15, fontWeight: '800' }}>Continuar</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ width: '100%', borderRadius: 14, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: theme.cardBorder }}
+              activeOpacity={0.85}
+              onPress={() => setAccountSwitchModal(false)}
+            >
+              <Text style={{ color: theme.textSub, fontSize: 15, fontWeight: '700' }}>Ahora no</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* --- MODAL PERSONALIZADO: BAJAR DE PLAN --- */}
+      <Modal animationType="fade" transparent={true} visible={downgradeModal.visible} onRequestClose={() => setDowngradeModal(prev => ({ ...prev, visible: false }))}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.8)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
+          <View style={{ width: '100%', maxWidth: 380, backgroundColor: '#0f172a', borderRadius: 24, borderWidth: 1, borderColor: 'rgba(196, 138, 118, 0.35)', padding: 24, alignItems: 'center' }}>
+            <View style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: 'rgba(244, 67, 54, 0.15)', justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
+              <Ionicons name="trending-down" size={30} color="#F44336" />
+            </View>
+            <Text style={{ color: '#FFFFFF', fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 12 }}>{downgradeModal.title}</Text>
+            <Text style={{ color: '#94A3B8', fontSize: 14, lineHeight: 20, textAlign: 'center', marginBottom: 24 }}>{downgradeModal.message}</Text>
+            <TouchableOpacity
+              style={{ width: '100%', backgroundColor: '#C48A76', borderRadius: 14, paddingVertical: 14, alignItems: 'center', marginBottom: 10 }}
+              onPress={() => setDowngradeModal(prev => ({ ...prev, visible: false }))}
+              activeOpacity={0.85}
+            >
+              <Text style={{ color: '#111A42', fontSize: 15, fontWeight: '800' }}>{downgradeModal.cancelText}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ width: '100%', borderRadius: 14, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: 'rgba(244, 67, 54, 0.6)', backgroundColor: 'rgba(244, 67, 54, 0.1)' }}
+              onPress={() => {
+                setUserPlan(downgradeModal.targetPlan);
+                setDowngradeModal(prev => ({ ...prev, visible: false }));
+                if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+              }}
+              activeOpacity={0.85}
+            >
+              <Text style={{ color: '#F44336', fontSize: 15, fontWeight: '800' }}>{downgradeModal.confirmText}</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
       {/* --- OVERLAY NATIVO DE BLOQUEO / CREACIÓN DE PIN (RESTAURADO) --- */}
       {(lockMode === 'setup' || lockMode === 'panic-setup' || lockMode === 'unlock') && (
         <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#111A42', zIndex: 9998, justifyContent: 'center', alignItems: 'center' }]}>
@@ -4444,7 +4752,7 @@ const handlePinPress = (digit) => {
                             } else {
                               // PIN Inválido
                               if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-                              setCustomAlert({ visible: true, title: 'Acceso Denegado', message: 'PIN incorrecto o no registrado en el sistema.', type: 'error' });
+                              setCustomAlert({ visible: true, title: 'Acceso denegado', message: 'PIN incorrecto o no registrado en el sistema.', type: 'error' });
                             }
                           }
                           setGatekeeperPin('');
@@ -4528,10 +4836,10 @@ const styles = StyleSheet.create({
   continueButtonText: { color: '#111A42', fontSize: 16, fontWeight: '800' },
 
   dashboardContainer: { flex: 1, paddingHorizontal: 24, paddingTop: 38 }, 
-  dashHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 30 },
+  dashHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
   dashGreeting: { fontSize: 16, color: '#94A3B8', marginBottom: 4 },
   dashTitle: { fontSize: 26, fontWeight: '800', color: '#D8D8DA', letterSpacing: 0.5 },
-  avatarBtn: { position: 'relative' },
+  avatarBtn: { position: 'relative', padding: 6, marginRight: -2 },
   avatarImage: { width: 50, height: 50, borderRadius: 25, borderWidth: 2, borderColor: '#C48A76' },
   avatarBadge: { position: 'absolute', bottom: -4, right: -4, width: 26, height: 26, backgroundColor: '#C48A76', borderRadius: 13, borderWidth: 2, borderColor: '#111A42', justifyContent: 'center', alignItems: 'center' },
   
@@ -4563,7 +4871,8 @@ const styles = StyleSheet.create({
   depositsContainer: { flex: 1, paddingTop: 20 },
   depositsHeaderRow: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 24, marginBottom: 28, marginTop: 16 },
   backArrowBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(216, 216, 218, 0.05)', borderWidth: 1, borderColor: 'rgba(216, 216, 218, 0.1)', justifyContent: 'center', alignItems: 'center', marginRight: 16 },
-  depositsTitle: { fontSize: 22, fontWeight: '800', color: '#D8D8DA', letterSpacing: 1.5 },
+  depositsTitle: { ...TITLE_STYLE, fontSize: 22, color: '#D8D8DA' },
+  depositsWatermark: { ...StyleSheet.absoluteFillObject, alignItems: 'center', justifyContent: 'center' },
   depositsListScroll: { paddingHorizontal: 24, paddingBottom: 120 },
   depositCard: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: 'rgba(216, 216, 218, 0.05)', borderRadius: 20, padding: 18, marginBottom: 14, borderWidth: 1, borderColor: 'rgba(216, 216, 218, 0.1)' },
   depositCardLeft: { flexDirection: 'row', alignItems: 'center', flex: 1, marginRight: 16 },
@@ -4585,9 +4894,9 @@ const styles = StyleSheet.create({
   notesSection: { paddingHorizontal: 24, marginBottom: 20 },
   notesSectionTitle: { fontSize: 12, fontWeight: '700', color: '#94A3B8', letterSpacing: 1, marginBottom: 16 },
   notesGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
-  notePill: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(216, 216, 218, 0.05)', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(216, 216, 218, 0.1)' },
+  notePill: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(216, 216, 218, 0.05)', paddingVertical: 10, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: 'rgba(216, 216, 218, 0.1)' },
   noteMultiplier: { color: '#D8D8DA', fontWeight: '700', fontSize: 16, marginRight: 8 },
-  noteImageBig: { width: 50, height: 28, resizeMode: 'contain', borderRadius: 4 },
+  noteImageBig: { width: 96, height: 52, resizeMode: 'contain', borderRadius: 4 },
   noteFallback: { width: 50, height: 28, backgroundColor: '#12264C', borderRadius: 4, justifyContent: 'center', alignItems: 'center' },
   noteFallbackText: { color: '#C48A76', fontSize: 12, fontWeight: 'bold' },
   historyScroll: { paddingHorizontal: 24, paddingBottom: 130 },
@@ -4601,7 +4910,7 @@ const styles = StyleSheet.create({
   historyNotesCol: { alignItems: 'flex-end' },
   historyMiniNoteRow: { flexDirection: 'row', alignItems: 'center', marginTop: 4 },
   historyMiniNoteText: { color: '#94A3B8', fontSize: 13, fontWeight: '600', marginRight: 6 },
-  noteImageMini: { width: 32, height: 18, resizeMode: 'contain', borderRadius: 2 },
+  noteImageMini: { width: 56, height: 31, resizeMode: 'contain', borderRadius: 2 },
   historyHeader: { paddingHorizontal: 24, marginTop: 10, marginBottom: 16 },
   historySectionTitle: { fontSize: 12, fontWeight: '700', color: '#94A3B8', letterSpacing: 1, marginBottom: 8 },
   historyDivider: { width: '100%', height: 1, backgroundColor: 'rgba(216, 216, 218, 0.1)' },
@@ -4622,7 +4931,7 @@ const styles = StyleSheet.create({
   modalScroll: { flex: 1, marginBottom: 20 },
   calcRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 14, paddingHorizontal: 45, borderBottomWidth: 1, borderBottomColor: 'rgba(216, 216, 218, 0.05)' },
   calcLeft: { alignItems: 'flex-start' },
-  calcNoteImage: { width: 60, height: 34, resizeMode: 'contain', borderRadius: 4 },
+  calcNoteImage: { width: 84, height: 47, resizeMode: 'contain', borderRadius: 4 },
   stockLabel: { fontSize: 10, color: '#C48A76', marginTop: 4, fontWeight: 'bold' },
   calcControls: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(216, 216, 218, 0.05)', borderRadius: 12, padding: 4 },
   calcBtn: { width: 36, height: 36, justifyContent: 'center', alignItems: 'center', backgroundColor: 'rgba(17, 26, 66, 0.5)', borderRadius: 8 },
@@ -4647,7 +4956,7 @@ const styles = StyleSheet.create({
   settingsScreenContainer: { flex: 1, backgroundColor: '#111A42', paddingTop: 20 },
   settingsHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 24, marginTop: 24, marginBottom: 30 },
   settingsBackBtn: { width: 42, height: 42, borderRadius: 21, backgroundColor: 'rgba(216, 216, 218, 0.05)', borderWidth: 1, borderColor: 'rgba(216, 216, 218, 0.1)', justifyContent: 'center', alignItems: 'center' },
-  settingsMainTitle: { fontSize: 20, fontWeight: '800', color: '#D8D8DA', letterSpacing: 1.5 },
+  settingsMainTitle: { ...TITLE_STYLE, fontSize: 19, color: '#D8D8DA' },
   settingsHeaderSpacer: { width: 42, height: 42 },
   settingsScroll: { paddingHorizontal: 24, paddingBottom: 60 },
   settingsSectionTitle: { fontSize: 13, fontWeight: '700', color: '#94A3B8', letterSpacing: 1.2, marginBottom: 12, marginLeft: 4, marginTop: 16 },
@@ -4716,7 +5025,7 @@ const styles = StyleSheet.create({
   plansScrollContainer: { paddingHorizontal: 24, paddingVertical: 10, alignItems: 'center' },
   planCard: { width: Dimensions.get('window').width * 0.82, height: '94%', borderRadius: 24, padding: 24, marginRight: 16, borderWidth: 2, justifyContent: 'space-between' },
   planHeader: { marginBottom: 20 },
-  planTitle: { fontSize: 16, fontWeight: '800', letterSpacing: 1.5, marginBottom: 8 },
+  planTitle: { fontFamily: TITLE_FONT, fontSize: 16, fontWeight: '800', letterSpacing: 2.4, marginBottom: 8 },
   planPrice: { fontSize: 40, fontWeight: '800', color: '#D8D8DA', marginBottom: 4 },
   planPeriod: { fontSize: 16, fontWeight: '500', color: '#94A3B8' },
   planDesc: { fontSize: 14, color: '#94A3B8', lineHeight: 20 },
