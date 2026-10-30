@@ -359,6 +359,7 @@ export default function App() {
   const [masterPin, setMasterPin] = useState(''); // El PIN blindado del Dueño
   const [showGatekeeper, setShowGatekeeper] = useState(false); // Modal del Teclado Numérico
   const [gatekeeperPin, setGatekeeperPin] = useState(''); // Lo que se teclea en el Gatekeeper
+  const [gatekeeperError, setGatekeeperError] = useState('');
   
   const [currentUser, setCurrentUser] = useState({ name: 'Jefe', role: 'admin' });
   const [showTeamOnboarding, setShowTeamOnboarding] = useState(false);
@@ -481,15 +482,56 @@ export default function App() {
       return;
     }
     // Personal -> Business: siempre exige identificación
-    if (!hasCompletedBusinessSetup) {
+    if (!hasCompletedBusinessSetup || !masterPin) {
       setTeamSetupStep('decision');
       setTeamMode(null);
       setShowTeamOnboarding(true);
     } else {
       setGatekeeperPin('');
+      setGatekeeperError('');
       setShowGatekeeper(true);
     }
   };
+  // Teclado del Gatekeeper: valida PIN de jefe o empleado y entra en Business
+  const handleGatekeeperKey = (key) => {
+    if (key === 'del') {
+      setGatekeeperError('');
+      setGatekeeperPin(prev => prev.slice(0, -1));
+      return;
+    }
+    if (key === 'exit') {
+      setShowGatekeeper(false);
+      setGatekeeperPin('');
+      setGatekeeperError('');
+      setCurrentUser({ name: finalUserName, role: 'admin' });
+      setAppMode('personal');
+      return;
+    }
+    if (gatekeeperPin.length >= 4) return;
+    const newPin = gatekeeperPin + key;
+    setGatekeeperError('');
+    setGatekeeperPin(newPin);
+    if (newPin.length < 4) return;
+
+    setTimeout(() => {
+      const emp = employees.find(e => e.pin === newPin);
+      if (masterPin && newPin === masterPin) {
+        setCurrentUser({ name: finalUserName, role: 'admin' });
+      } else if (emp) {
+        setCurrentUser({ name: emp.name, role: 'employee' });
+      } else {
+        if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+        setGatekeeperError('PIN incorrecto');
+        setGatekeeperPin('');
+        return;
+      }
+      if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setAppMode('business');
+      setShowGatekeeper(false);
+      setGatekeeperPin('');
+    }, 200);
+  };
+
   const [panicPin, setPanicPin] = useState('');
   const appState = useRef(AppState.currentState);
   const backgroundTime = useRef(null);
@@ -4302,11 +4344,10 @@ const handlePinPress = (digit) => {
                   activeOpacity={0.8}
                   onPress={() => {
                     if(isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
                     setHasCompletedBusinessSetup(true); // ¡Setup 100% completado!
-                    setShowTeamOnboarding(false);
-                    setAppMode('business');
                     setCurrentUser({ name: finalUserName, role: 'admin' });
+                    setAppMode('business');
+                    setShowTeamOnboarding(false);
                   }}
                 >
                   <Text style={{ color: theme.bg, fontSize: 16, fontWeight: '900', letterSpacing: 0.5 }}>
@@ -4695,100 +4736,46 @@ const handlePinPress = (digit) => {
         </View>
       )}
 
-      {/* --- GATEKEEPER: TECLADO TPV DE ACCESO --- */}
-      {showGatekeeper && (
-        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#0F172A', zIndex: 9999, elevation: 9999, justifyContent: 'center', alignItems: 'center' }]}>
-          <SafeAreaView style={{ flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' }}>
-            <Ionicons name="keypad" size={50} color="#059669" style={{ marginBottom: 24 }} />
-            <Text style={{ color: '#FFFFFF', fontSize: 24, fontWeight: '900', letterSpacing: 1, marginBottom: 12 }}>SISTEMA TPV</Text>
-            <Text style={{ color: '#94A3B8', fontSize: 15, textAlign: 'center', paddingHorizontal: 40, marginBottom: 30 }}>
-              Introduce tu código personal para acceder a la caja o desbloquear el terminal.
-            </Text>
+      {/* --- GATEKEEPER: TECLADO TPV DE ACCESO (Modal nativo: siempre por encima de todo) --- */}
+      <Modal
+        visible={showGatekeeper}
+        transparent={false}
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => {}}
+      >
+        <View style={{ flex: 1, backgroundColor: '#0F172A', justifyContent: 'center', alignItems: 'center' }}>
+          <Ionicons name="keypad" size={50} color="#059669" style={{ marginBottom: 24 }} />
+          <Text style={{ color: '#FFFFFF', fontSize: 24, fontWeight: '900', letterSpacing: 1, marginBottom: 12 }}>SISTEMA TPV</Text>
+          <Text style={{ color: '#94A3B8', fontSize: 15, textAlign: 'center', paddingHorizontal: 40, marginBottom: 20 }}>
+            Introduce tu código personal para acceder a la caja o desbloquear el terminal.
+          </Text>
+          <Text style={{ color: '#F44336', fontSize: 14, fontWeight: '700', height: 20, marginBottom: 14 }}>{gatekeeperError}</Text>
 
-            {/* Puntos de progreso del PIN */}
-            <View style={{ flexDirection: 'row', marginBottom: 50 }}>
-              {[0, 1, 2, 3].map((i) => (
-                <View 
-                  key={i} 
-                  style={{ 
-                    width: 18, 
-                    height: 18, 
-                    borderRadius: 9, 
-                    backgroundColor: gatekeeperPin.length > i ? '#059669' : 'rgba(5, 150, 105, 0.2)', 
-                    marginHorizontal: 12 
-                  }} 
-                />
-              ))}
-            </View>
+          <View style={{ flexDirection: 'row', marginBottom: 40 }}>
+            {[0, 1, 2, 3].map((i) => (
+              <View
+                key={i}
+                style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: gatekeeperPin.length > i ? '#059669' : 'rgba(5, 150, 105, 0.2)', marginHorizontal: 12 }}
+              />
+            ))}
+          </View>
 
-            {/* Teclado Inteligente */}
-            <View style={{ width: 300, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center' }}>
-              {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'exit', '0', 'del'].map((key, idx) => (
-                <TouchableOpacity
-                  key={idx}
-                  style={{ 
-                    width: 75, 
-                    height: 75, 
-                    margin: 10, 
-                    borderRadius: 37.5, 
-                    backgroundColor: key !== 'exit' && key !== 'del' ? 'rgba(255,255,255,0.05)' : 'transparent', 
-                    justifyContent: 'center', 
-                    alignItems: 'center' 
-                  }}
-                  onPress={() => {
-                    if (key === 'del') {
-                      setGatekeeperPin(prev => prev.slice(0, -1));
-                    } else if (key === 'exit') {
-                      // Abortar y volver a Modo Personal
-                      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                      setAppMode('personal');
-                      setCurrentUser({ name: finalUserName, role: 'admin' });
-                      setShowGatekeeper(false);
-                      setGatekeeperPin('');
-                    } else {
-                      const newPin = gatekeeperPin + key;
-                      setGatekeeperPin(newPin);
-                      
-                      // Magia deductiva en el 4to dígito
-                      if (newPin.length === 4) {
-                        setTimeout(() => {
-                          if (newPin === masterPin) {
-                            // Jefe detectado
-                            LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                            setAppMode('business');
-                            setCurrentUser({ name: finalUserName, role: 'admin' });
-                            setShowGatekeeper(false);
-                            if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                          } else {
-                            // Buscar Empleado
-                            const emp = employees.find(e => e.pin === newPin);
-                            if (emp) {
-                              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                              setAppMode('business');
-                              setCurrentUser({ name: emp.name, role: 'employee' });
-                              setShowGatekeeper(false);
-                              if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                            } else {
-                              // PIN Inválido
-                              if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-                              setCustomAlert({ visible: true, title: 'Acceso denegado', message: 'PIN incorrecto o no registrado en el sistema.', type: 'error' });
-                            }
-                          }
-                          setGatekeeperPin('');
-                        }, 250); // Pequeño delay de dopamina para ver el último punto encenderse
-                      }
-                    }
-                  }}
-                >
-                  {key === 'del' ? <Ionicons name="backspace-outline" size={30} color="#D8D8DA" /> :
-                   key === 'exit' ? <Ionicons name="close-circle-outline" size={36} color="#F44336" /> :
-                   <Text style={{ color: '#FFFFFF', fontSize: 32, fontWeight: '600' }}>{key}</Text>}
-                </TouchableOpacity>
-              ))}
-            </View>
-          </SafeAreaView>
+          <View style={{ width: 300, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center' }}>
+            {['1', '2', '3', '4', '5', '6', '7', '8', '9', 'exit', '0', 'del'].map((key) => (
+              <TouchableOpacity
+                key={key}
+                style={{ width: 75, height: 75, margin: 10, borderRadius: 37.5, backgroundColor: key !== 'exit' && key !== 'del' ? 'rgba(255,255,255,0.05)' : 'transparent', justifyContent: 'center', alignItems: 'center' }}
+                onPress={() => handleGatekeeperKey(key)}
+              >
+                {key === 'del' ? <Ionicons name="backspace-outline" size={30} color="#D8D8DA" /> :
+                 key === 'exit' ? <Ionicons name="close-circle-outline" size={36} color="#F44336" /> :
+                 <Text style={{ color: '#FFFFFF', fontSize: 32, fontWeight: '600' }}>{key}</Text>}
+              </TouchableOpacity>
+            ))}
+          </View>
         </View>
-      )}
+      </Modal>
 
       </SafeAreaView>
 
