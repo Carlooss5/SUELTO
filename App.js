@@ -1404,7 +1404,10 @@ const handlePinPress = (digit) => {
                         style={{ width: Dimensions.get('window').width - 48, paddingHorizontal: 24 }}
                         activeOpacity={0.8}
                         onPress={() => {
-                          if (progressData.id === null) return;
+                          if (progressData.id === null) {
+                            setCustomAlert({ visible: true, title: 'Sin bóvedas', message: 'Crea una bóveda para poder fijar una meta de ahorro.', type: 'error' });
+                            return;
+                          }
                           if (userPlan === 'basic') {
                             if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
                             setCustomAlert({ 
@@ -1417,7 +1420,7 @@ const handlePinPress = (digit) => {
                             setCurrentScreen('Plans');
                           } else {
                             if (isHapticEnabled) Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-                            setTempGoalInput(progressData.goal.toString());
+                            setTempGoalInput(String(Math.round(progressData.goal || 0)));
                             setIsGoalModalVisible(true);
                           }
                         }}
@@ -1585,7 +1588,7 @@ const handlePinPress = (digit) => {
                                // Mostramos el reporte destapado al Jefe
                                setCustomAlert({
                                    visible: true,
-                                   title: report.difference === 0 ? 'CIERRE PERFECTO' : (isSurplus ? 'SOBRANTE DE EMPLEADO' : 'FALTANTE DE EMPLEADO'),
+                                   title: report.difference === 0 ? 'CIERRE PERFECTO' : (isSurplus ? 'SOBRANTE DE EMPLEADO' : 'Descuadre detectado en caja'),
                                    message: alertMsg,
                                    type: report.difference === 0 ? 'success' : 'error'
                                });
@@ -2146,6 +2149,7 @@ const handlePinPress = (digit) => {
 {/* PANTALLA 2A: DETALLE / EDICIÓN DE DEPÓSITO */}
         {currentScreen === 'DepositDetail' && (
           <View style={styles.detailContainer}>
+            <ScrollView showsVerticalScrollIndicator={false} nestedScrollEnabled={true} contentContainerStyle={{ paddingBottom: 130 }}>
             <TouchableOpacity 
               onPress={() => {
                 LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
@@ -2203,7 +2207,7 @@ const handlePinPress = (digit) => {
             {/* --- SECCIÓN PREMIUM: BÓVEDA COMPARTIDA --- */}
             <View style={{ paddingHorizontal: 24, marginBottom: 28 }}>
               <Text style={[styles.notesSectionTitle, { marginBottom: 12 }]}>MIEMBROS DE LA BÓVEDA</Text>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ alignItems: 'center', paddingRight: 20 }}>
+              <ScrollView horizontal nestedScrollEnabled={true} showsHorizontalScrollIndicator={false} contentContainerStyle={{ alignItems: 'center', paddingRight: 20 }}>
                 
                 {/* 1. Botón Invitar Miembro */}
                 <TouchableOpacity 
@@ -2255,8 +2259,8 @@ const handlePinPress = (digit) => {
                     .map(([denomination, count]) => (
                       <View key={`note-${denomination}`} style={[styles.notePill, { backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
                         <Text style={[styles.noteMultiplier, { color: theme.textMain }]}>{count}x</Text>
-                        {activeDeposit.currencyId === 'EUR' && EURO_IMAGES[denomination] ? (
-                          <Image source={EURO_IMAGES[denomination]} style={styles.noteImageBig} />
+                        {(activeDeposit.currencyId || 'EUR') === 'EUR' && EURO_IMAGES[Number(denomination)] ? (
+                          <Image source={EURO_IMAGES[Number(denomination)]} style={{ width: 80, height: 44, resizeMode: 'contain', borderRadius: 4 }} />
                         ) : (
                           <View style={[styles.noteFallback, { backgroundColor: theme.iconBg }]}><Text style={[styles.noteFallbackText, { color: theme.accent }]}>{denomination}</Text></View>
                         )}
@@ -2272,7 +2276,7 @@ const handlePinPress = (digit) => {
               <View style={[styles.historyDivider, { backgroundColor: theme.cardBorder }]} />
             </View>
 
-            <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.historyScroll}>
+            <View style={[styles.historyScroll, { paddingBottom: 0 }]}>
               {(!activeDeposit.history || activeDeposit.history.length === 0) ? (
                 <View style={[styles.emptyStateBox, { marginTop: 10, paddingVertical: 40, backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
                   <Ionicons name="document-text-outline" size={32} color={theme.textSub} style={{marginBottom: 8}} />
@@ -2291,15 +2295,15 @@ const handlePinPress = (digit) => {
                           {mov.type === 'in' ? '+' : '-'}{mov.amount.toLocaleString('en-US', {minimumFractionDigits: 2})} {CURRENCIES.find(c => c.id === activeDeposit.currencyId)?.symbol}
                         </Text>
                         <Text style={[styles.historyBalanceAfter, { color: theme.textSub }]}>Saldo: {mov.balanceAfter.toLocaleString('en-US', {minimumFractionDigits: 2})}</Text>
-                        {mov.date && <Text style={[styles.historyDate, { color: theme.textSub }]}>{mov.date}</Text>}
+                        {Boolean(mov.date) && <Text style={[styles.historyDate, { color: theme.textSub }]}>{mov.date}</Text>}
                       </View>
                     </View>
                     <View style={styles.historyNotesCol}>
                       {Object.entries(mov.notes).map(([denom, count]) => (
                         <View key={`hist-${denom}`} style={styles.historyMiniNoteRow}>
                           <Text style={[styles.historyMiniNoteText, { color: theme.textSub }]}>{mov.type === 'in' ? '+' : '-'}{count}x</Text>
-                          {activeDeposit.currencyId === 'EUR' && EURO_IMAGES[denom] && (
-                            <Image source={EURO_IMAGES[denom]} style={styles.noteImageMini} />
+                          {(activeDeposit.currencyId || 'EUR') === 'EUR' && EURO_IMAGES[Number(denom)] && (
+                            <Image source={EURO_IMAGES[Number(denom)]} style={{ width: 56, height: 31, resizeMode: 'contain', borderRadius: 2 }} />
                           )}
                         </View>
                       ))}
@@ -2307,6 +2311,7 @@ const handlePinPress = (digit) => {
                   </View>
                 ))
               )}
+            </View>
             </ScrollView>
 
             <View style={[styles.bottomBarDeposits, { backgroundColor: appMode === 'business' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(17, 26, 66, 0.95)', borderTopColor: theme.cardBorder }]}>
@@ -3238,7 +3243,16 @@ const handlePinPress = (digit) => {
                       <Switch 
                         trackColor={{ false: '#12264C', true: 'rgba(196, 138, 118, 0.4)' }}
                         thumbColor={isBiometricEnabled ? '#C48A76' : '#64748B'}
-                        onValueChange={setIsBiometricEnabled}
+                        onValueChange={async (val) => {
+                          if (val) {
+                            const enrolled = await LocalAuthentication.isEnrolledAsync();
+                            if (!enrolled) {
+                              setCustomAlert({ visible: true, title: 'Biometría no disponible', message: 'Configura una huella o Face ID en los ajustes del móvil para activarlo.', type: 'error' });
+                              return;
+                            }
+                          }
+                          setIsBiometricEnabled(val);
+                        }}
                         value={isBiometricEnabled}
                         disabled={!isPinEnabled}
                       />
@@ -3981,7 +3995,7 @@ const handlePinPress = (digit) => {
       </Modal>
 
       {/* --- MODAL PREMIUM: FIJAR META DE AHORRO --- */}
-      <Modal animationType="fade" transparent={true} visible={isGoalModalVisible} onRequestClose={() => setIsGoalModalVisible(false)}>
+      <Modal animationType="fade" transparent={true} statusBarTranslucent visible={isGoalModalVisible} onRequestClose={() => setIsGoalModalVisible(false)}>
         <View style={styles.infoModalOverlay}>
           <View style={[styles.infoModalContent, { paddingBottom: 32 }]}>
             <View style={styles.infoModalHeader}>
@@ -4004,7 +4018,7 @@ const handlePinPress = (digit) => {
                 style={[styles.conceptInput, { fontSize: 24, fontWeight: 'bold', color: '#FFFFFF' }]} 
                 keyboardType="numeric"
                 value={tempGoalInput}
-                onChangeText={setTempGoalInput}
+                onChangeText={(t) => setTempGoalInput(t.replace(/[^0-9.,]/g, ''))}
                 autoFocus={true}
               />
             </View>
@@ -4643,8 +4657,20 @@ const handlePinPress = (digit) => {
         </View>
       </Modal>
       {/* --- OVERLAY NATIVO DE BLOQUEO / CREACIÓN DE PIN (RESTAURADO) --- */}
-      {(lockMode === 'setup' || lockMode === 'panic-setup' || lockMode === 'unlock') && (
-        <View style={[StyleSheet.absoluteFillObject, { backgroundColor: '#111A42', zIndex: 9998, elevation: 9998, justifyContent: 'center', alignItems: 'center' }]}>
+      <Modal
+        visible={lockMode === 'setup' || lockMode === 'panic-setup' || lockMode === 'unlock'}
+        transparent={false}
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => {
+          if (lockMode === 'setup' || lockMode === 'panic-setup') {
+            setLockMode(null);
+            setEnteredPin('');
+            if (lockMode === 'setup') setIsPinEnabled(false);
+          }
+        }}
+      >
+        <View style={{ flex: 1, backgroundColor: '#111A42', justifyContent: 'center', alignItems: 'center' }}>
           <SafeAreaView style={{ flex: 1, width: '100%', alignItems: 'center', justifyContent: 'center' }}>
             
             <Ionicons name={lockMode === 'unlock' ? "lock-closed" : "keypad"} size={45} color="#C48A76" style={{ marginBottom: 20 }} />
@@ -4712,7 +4738,7 @@ const handlePinPress = (digit) => {
                   }}
                 >
                   {key === 'del' ? <Ionicons name="backspace-outline" size={28} color="#D8D8DA" /> :
-                   key === 'bio' ? (lockMode === 'unlock' && isBiometricEnabled ? <Ionicons name="fingerprint" size={32} color="#C48A76" /> : null) :
+                   key === 'bio' ? (lockMode === 'unlock' && isBiometricEnabled ? <Ionicons name="finger-print" size={32} color="#C48A76" /> : null) :
                    <Text style={{ color: '#FFFFFF', fontSize: 30, fontWeight: '500' }}>{key}</Text>}
                 </TouchableOpacity>
               ))}
@@ -4734,7 +4760,7 @@ const handlePinPress = (digit) => {
             
           </SafeAreaView>
         </View>
-      )}
+      </Modal>
 
       {/* --- GATEKEEPER: TECLADO TPV DE ACCESO (Modal nativo: siempre por encima de todo) --- */}
       <Modal
