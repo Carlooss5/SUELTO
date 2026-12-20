@@ -124,6 +124,175 @@ const EURO_IMAGES = {
 };
 
 // --- MOTOR DE ODÓMETRO PREMIUM ---
+// <auth-helpers>
+// ---------------------------------------------------------------------------
+// AUTENTICACIÓN, SESIÓN Y ALMACENAMIENTO POR CUENTA
+// Todas las dependencias externas son opcionales: si no están instaladas la app
+// sigue funcionando en modo local y avisa de lo que falta.
+// ---------------------------------------------------------------------------
+let AsyncStorageLib = null;
+try { const m = require('@react-native-async-storage/async-storage'); AsyncStorageLib = m.default || m; } catch (e) { AsyncStorageLib = null; }
+let FileSystemLegacy = null;
+try { FileSystemLegacy = require('expo-file-system/legacy'); } catch (e) { FileSystemLegacy = null; }
+let ExpoCryptoLib = null;
+try { ExpoCryptoLib = require('expo-crypto'); } catch (e) { ExpoCryptoLib = null; }
+let createSupabaseClient = null;
+try { createSupabaseClient = require('@supabase/supabase-js').createClient; } catch (e) { createSupabaseClient = null; }
+let WebBrowserLib = null;
+try { WebBrowserLib = require('expo-web-browser'); } catch (e) { WebBrowserLib = null; }
+let ExpoLinkingLib = null;
+try { ExpoLinkingLib = require('expo-linking'); } catch (e) { ExpoLinkingLib = null; }
+
+const SUPABASE_URL = process.env.EXPO_PUBLIC_SUPABASE_URL;
+const SUPABASE_ANON_KEY = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
+
+const ACCOUNTS_KEY = 'suelto_accounts';
+const SESSION_KEY = 'suelto_session';
+const LAST_EMAIL_KEY = 'suelto_last_email';
+const dataKey = (accountId) => `suelto_data_${accountId}`;
+
+// Almacenamiento clave/valor: AsyncStorage si existe, si no expo-file-system, si no memoria.
+const memoryStore = {};
+const filePathFor = (key) => `${FileSystemLegacy.documentDirectory}suelto_${encodeURIComponent(key)}.json`;
+const Storage = {
+  async getItem(key) {
+    try {
+      if (AsyncStorageLib) return await AsyncStorageLib.getItem(key);
+      if (FileSystemLegacy && FileSystemLegacy.documentDirectory) {
+        const path = filePathFor(key);
+        const info = await FileSystemLegacy.getInfoAsync(path);
+        if (!info.exists) return null;
+        return await FileSystemLegacy.readAsStringAsync(path);
+      }
+    } catch (e) { console.warn('[Storage] lectura fallida', key); }
+    return Object.prototype.hasOwnProperty.call(memoryStore, key) ? memoryStore[key] : null;
+  },
+  async setItem(key, value) {
+    try {
+      if (AsyncStorageLib) { await AsyncStorageLib.setItem(key, value); return; }
+      if (FileSystemLegacy && FileSystemLegacy.documentDirectory) { await FileSystemLegacy.writeAsStringAsync(filePathFor(key), value); return; }
+    } catch (e) { console.warn('[Storage] escritura fallida', key); }
+    memoryStore[key] = value;
+  },
+  async removeItem(key) {
+    try {
+      if (AsyncStorageLib) { await AsyncStorageLib.removeItem(key); return; }
+      if (FileSystemLegacy && FileSystemLegacy.documentDirectory) { await FileSystemLegacy.deleteAsync(filePathFor(key), { idempotent: true }); return; }
+    } catch (e) { console.warn('[Storage] borrado fallido', key); }
+    delete memoryStore[key];
+  },
+};
+
+// Cliente de Supabase (solo si la librería y las variables EXPO_PUBLIC_* existen).
+let supabaseClient = null;
+const getCloudStatus = () => {
+  if (!createSupabaseClient) return 'missing-lib';
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return 'missing-config';
+  return 'ok';
+};
+const getSupabase = () => {
+  if (supabaseClient) return supabaseClient;
+  if (getCloudStatus() !== 'ok') return null;
+  supabaseClient = createSupabaseClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+    auth: { storage: Storage, autoRefreshToken: true, persistSession: true, detectSessionInUrl: false },
+  });
+  return supabaseClient;
+};
+const CLOUD_PLANS = ['premium', 'business'];
+
+// SHA-256 en JS puro (sin dependencias) para contraseñas de cuentas locales.
+const SHA_K = [];
+const SHA_H0 = [];
+(() => {
+  let p = 2, n = 0;
+  while (n < 64) {
+    let isPrime = true;
+    for (let d = 2; d * d <= p; d++) { if (p % d === 0) { isPrime = false; break; } }
+    if (isPrime) {
+      if (n < 8) SHA_H0[n] = (Math.pow(p, 1 / 2) % 1 * 4294967296) | 0;
+      SHA_K[n] = (Math.pow(p, 1 / 3) % 1 * 4294967296) | 0;
+      n++;
+    }
+    p++;
+  }
+})();
+const rotr32 = (x, n) => (x >>> n) | (x << (32 - n));
+const sha256Hex = (message) => {
+  const utf8 = unescape(encodeURIComponent(message));
+  const bytes = [];
+  for (let i = 0; i < utf8.length; i++) bytes.push(utf8.charCodeAt(i));
+  const bitLen = bytes.length * 8;
+  bytes.push(0x80);
+  while (bytes.length % 64 !== 56) bytes.push(0);
+  const hi = Math.floor(bitLen / 4294967296), lo = bitLen >>> 0;
+  for (let s = 24; s >= 0; s -= 8) bytes.push((hi >>> s) & 255);
+  for (let s = 24; s >= 0; s -= 8) bytes.push((lo >>> s) & 255);
+  let h = SHA_H0.slice();
+  const w = new Array(64);
+  for (let off = 0; off < bytes.length; off += 64) {
+    for (let i = 0; i < 16; i++) {
+      w[i] = (bytes[off + 4 * i] << 24) | (bytes[off + 4 * i + 1] << 16) | (bytes[off + 4 * i + 2] << 8) | bytes[off + 4 * i + 3];
+    }
+    for (let i = 16; i < 64; i++) {
+      const s0 = rotr32(w[i - 15], 7) ^ rotr32(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+      const s1 = rotr32(w[i - 2], 17) ^ rotr32(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let [a, b, c, d, e, f, g, hh] = h;
+    for (let i = 0; i < 64; i++) {
+      const S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
+      const ch = (e & f) ^ (~e & g);
+      const t1 = (hh + S1 + ch + SHA_K[i] + w[i]) | 0;
+      const S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const t2 = (S0 + maj) | 0;
+      hh = g; g = f; f = e; e = (d + t1) | 0; d = c; c = b; b = a; a = (t1 + t2) | 0;
+    }
+    h = [(h[0] + a) | 0, (h[1] + b) | 0, (h[2] + c) | 0, (h[3] + d) | 0, (h[4] + e) | 0, (h[5] + f) | 0, (h[6] + g) | 0, (h[7] + hh) | 0];
+  }
+  return h.map((x) => (x >>> 0).toString(16).padStart(8, '0')).join('');
+};
+const randomHex = (byteCount) => {
+  try {
+    if (ExpoCryptoLib && ExpoCryptoLib.getRandomBytes) {
+      return Array.from(ExpoCryptoLib.getRandomBytes(byteCount)).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+    if (typeof globalThis.crypto !== 'undefined' && globalThis.crypto.getRandomValues) {
+      return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(byteCount))).map((b) => b.toString(16).padStart(2, '0')).join('');
+    }
+  } catch (e) { /* cae al generador básico */ }
+  let out = '';
+  for (let i = 0; i < byteCount; i++) out += Math.floor(Math.random() * 256).toString(16).padStart(2, '0');
+  return out;
+};
+const hashPassword = (password, salt) => {
+  let digest = sha256Hex(`${salt}:${password}`);
+  for (let i = 0; i < 2000; i++) digest = sha256Hex(`${digest}${salt}${password}`);
+  return digest;
+};
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const MIN_PASSWORD_LENGTH = 8;
+const normalizeEmail = (email) => String(email || '').trim().toLowerCase();
+const readJson = async (key, fallback) => {
+  try {
+    const raw = await Storage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (e) { return fallback; }
+};
+const parseUrlParams = (url) => {
+  const out = {};
+  const raw = (String(url || '').split('#')[1] || String(url || '').split('?')[1] || '');
+  raw.split('&').forEach((pair) => {
+    if (!pair) return;
+    const idx = pair.indexOf('=');
+    const k = decodeURIComponent(idx === -1 ? pair : pair.slice(0, idx));
+    out[k] = idx === -1 ? '' : decodeURIComponent(pair.slice(idx + 1).replace(/\+/g, ' '));
+  });
+  return out;
+};
+// </auth-helpers>
+
 const Odometer = ({ value }) => {
   const [displayValue, setDisplayValue] = useState(0);
   
@@ -743,47 +912,431 @@ const handlePinPress = (digit) => {
     }
   }, [currentScreen, isPrivacyDefault]);
 
+  // ---------------------------------------------------------------------------
+  // AUTENTICACIÓN Y PERSISTENCIA POR CUENTA
+  // ---------------------------------------------------------------------------
+  const [inputPassword, setInputPassword] = useState('');
+  const [inputConfirm, setInputConfirm] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [rememberMe, setRememberMe] = useState(false);
+  const [signupPlan, setSignupPlan] = useState('basic');
+  const [authErrors, setAuthErrors] = useState({});
+  const [authChecked, setAuthChecked] = useState(false);
+  const [session, setSession] = useState(null); // { accountId, kind: 'local' | 'cloud', email, name }
+
+  const sessionRef = useRef(null);
+  const dataReadyRef = useRef(null); // accountId cuyos datos ya están cargados en memoria
+  const lastSyncedRef = useRef('');
+  const syncingRef = useRef(false);
+  const latestSnapshotRef = useRef({});
+  const persistNowRef = useRef(async () => {});
+
+  const clearAuthError = (field) => {
+    setAuthErrors((prev) => (prev[field] || prev.form ? { ...prev, [field]: undefined, form: undefined } : prev));
+  };
+
+  // Foto completa del estado que se guarda por cuenta
+  const snapshotData = {
+    finalUserName, userPlan, selectedCurrencies, deposits, customGoals, pendingReports,
+    isPrivacyDefault, isHapticEnabled, isSoundEnabled, autoLockSetting,
+    isPinEnabled, userPin, panicPin, isBiometricEnabled,
+    hasCompletedBusinessSetup, masterPin, employees, teamMode,
+    isRegisterOpen, registerOpenTime, registerOpenedBy, registerLog, registerBaseNotes,
+    registerSales, registerExpenses, registerBaseAmount, registerHistory,
+  };
+  latestSnapshotRef.current = snapshotData;
+  const snapshotJson = JSON.stringify(snapshotData);
+
+  const applySnapshot = (snap) => {
+    const s = snap || {};
+    const noNotes = { 500: 0, 200: 0, 100: 0, 50: 0, 20: 0, 10: 0, 5: 0 };
+    setFinalUserName(s.finalUserName ?? 'Usuario');
+    setUserPlan(s.userPlan ?? 'basic');
+    setSelectedCurrencies(s.selectedCurrencies ?? []);
+    setDeposits(s.deposits ?? []);
+    setCustomGoals(s.customGoals ?? {});
+    setPendingReports(s.pendingReports ?? []);
+    setIsPrivacyDefault(s.isPrivacyDefault ?? false);
+    setIsHapticEnabled(s.isHapticEnabled ?? true);
+    setIsSoundEnabled(s.isSoundEnabled ?? true);
+    setAutoLockSetting(s.autoLockSetting ?? 0);
+    setIsPinEnabled(s.isPinEnabled ?? false);
+    setUserPin(s.userPin ?? '');
+    setPanicPin(s.panicPin ?? '');
+    setIsBiometricEnabled(s.isBiometricEnabled ?? false);
+    setHasCompletedBusinessSetup(s.hasCompletedBusinessSetup ?? false);
+    setMasterPin(s.masterPin ?? '');
+    setEmployees(s.employees ?? []);
+    setTeamMode(s.teamMode ?? null);
+    setIsRegisterOpen(s.isRegisterOpen ?? false);
+    setRegisterOpenTime(s.registerOpenTime ?? null);
+    setRegisterOpenedBy(s.registerOpenedBy ?? '');
+    setRegisterLog(s.registerLog ?? []);
+    setRegisterBaseNotes(s.registerBaseNotes ?? noNotes);
+    setRegisterSales(s.registerSales ?? 0);
+    setRegisterExpenses(s.registerExpenses ?? 0);
+    setRegisterBaseAmount(s.registerBaseAmount ?? '');
+    setRegisterHistory(s.registerHistory ?? []);
+  };
+
+  // Deja TODA la memoria de la app como en una instalación nueva (sin tocar el almacenamiento)
+  const resetAllState = () => {
+    applySnapshot({});
+    setActiveDeposit({ name: '', amount: 0, currencyId: 'EUR', banknotes: { 500: 0, 200: 0, 100: 0, 50: 0, 20: 0, 10: 0, 5: 0 }, history: [] });
+    setShowBalance(false);
+    setIsEditingCurrencies(false);
+    setAppMode('personal');
+    setCurrentUser({ name: 'Jefe', role: 'admin' });
+    setShowGatekeeper(false);
+    setGatekeeperPin('');
+    setGatekeeperError('');
+    setShowTeamOnboarding(false);
+    setTeamSetupStep('decision');
+    setTempMasterPin('');
+    setLockMode('none');
+    setEnteredPin('');
+    setTempPin('');
+    setRegisterStep(1);
+    setRegisterCountedNotes({ 500: 0, 200: 0, 100: 0, 50: 0, 20: 0, 10: 0, 5: 0 });
+    setActiveBalanceIndex(0);
+    setActiveChartIndex(0);
+    setIsModalVisible(false);
+    setIsGoalModalVisible(false);
+    setIsQuickActionVisible(false);
+    setIsCreateDepositModalVisible(false);
+    setInviteModalVisible(false);
+    setAccountSwitchModal(false);
+    setIsSettingsVisible(false);
+    setChatMessages([{ id: 'init-1', text: '¡Hola! Soy el asistente virtual de SUELTO. ¿En qué puedo ayudarte hoy?', sender: 'bot' }]);
+    setChatOptions(initialBotOptions);
+    setInputName('');
+    setInputPassword('');
+    setInputConfirm('');
+    setAuthErrors({});
+    lastSyncedRef.current = '';
+  };
+
+  // Sincronización en la nube: solo con sesión cloud real, plan premium/business y datos reales
+  const maybeSyncToCloud = async (acc, snap) => {
+    if (!acc || acc.kind !== 'cloud') return;
+    if (!CLOUD_PLANS.includes(snap.userPlan)) return;
+    const hasRealData = (snap.deposits || []).length > 0 || (snap.registerHistory || []).length > 0 || (snap.pendingReports || []).length > 0;
+    if (!hasRealData) return;
+    const { savedAt, ...payload } = snap;
+    const serialized = JSON.stringify(payload);
+    if (serialized === lastSyncedRef.current || syncingRef.current) return;
+    const sb = getSupabase();
+    if (!sb) return;
+    syncingRef.current = true;
+    try {
+      const { data: sessionData } = await sb.auth.getSession();
+      if (!sessionData || !sessionData.session || sessionData.session.user.id !== acc.accountId) return;
+      console.log('☁️ [Supabase Sync] Subiendo movimiento a la nube en segundo plano...');
+      const { error } = await sb.from('suelto_snapshots').upsert({ user_id: acc.accountId, data: snap, updated_at: new Date().toISOString() });
+      if (error) throw error;
+      lastSyncedRef.current = serialized;
+    } catch (e) {
+      console.warn('[Supabase Sync] No se pudo sincronizar:', e && e.message ? e.message : e);
+    } finally {
+      syncingRef.current = false;
+    }
+  };
+
+  const persistNow = async () => {
+    const acc = sessionRef.current;
+    if (!acc || dataReadyRef.current !== acc.accountId) return;
+    const snap = { ...latestSnapshotRef.current, savedAt: Date.now() };
+    await Storage.setItem(dataKey(acc.accountId), JSON.stringify(snap));
+    await maybeSyncToCloud(acc, snap);
+  };
+  persistNowRef.current = persistNow;
+
+  // Guardado automático (debounce) mientras haya sesión con datos cargados
+  useEffect(() => {
+    if (!session || dataReadyRef.current !== session.accountId) return undefined;
+    const timer = setTimeout(() => { persistNowRef.current(); }, 500);
+    return () => clearTimeout(timer);
+  }, [snapshotJson, session]);
+
+  // Al minimizar la app guardamos inmediatamente
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'background' || state === 'inactive') persistNowRef.current();
+    });
+    return () => sub.remove();
+  }, []);
+
+  // Carga los datos de la cuenta (caché local y, si es cloud, la copia de la nube más reciente)
+  const loadAccountData = async (acc, { restored }) => {
+    let snap = await readJson(dataKey(acc.accountId), null);
+    if (acc.kind === 'cloud') {
+      const sb = getSupabase();
+      if (sb) {
+        try {
+          const { data, error } = await sb.from('suelto_snapshots').select('data').eq('user_id', acc.accountId).maybeSingle();
+          if (!error && data && data.data && (!snap || (data.data.savedAt || 0) > (snap.savedAt || 0))) snap = data.data;
+        } catch (e) { console.warn('[Supabase Sync] No se pudo leer la nube, se usa la caché local.'); }
+      }
+    }
+    resetAllState();
+    if (snap) {
+      applySnapshot(snap);
+      const { savedAt, ...payload } = snap;
+      lastSyncedRef.current = acc.kind === 'cloud' ? JSON.stringify(payload) : '';
+    } else {
+      setFinalUserName(acc.name || 'Usuario');
+      setUserPlan(acc.plan || 'basic');
+    }
+    sessionRef.current = acc;
+    dataReadyRef.current = acc.accountId;
+    setSession(acc);
+    const hasCurrencies = !!(snap && snap.selectedCurrencies && snap.selectedCurrencies.length > 0);
+    setCurrentScreen(hasCurrencies ? 'Dashboard' : 'CurrencySelection');
+    if (restored && snap && snap.isPinEnabled && snap.userPin) setLockMode('unlock');
+  };
+
+  const completeLogin = async (acc, remember) => {
+    if (remember) await Storage.setItem(SESSION_KEY, JSON.stringify({ accountId: acc.accountId, kind: acc.kind, email: acc.email, name: acc.name, plan: acc.plan }));
+    else await Storage.removeItem(SESSION_KEY);
+    await Storage.setItem(LAST_EMAIL_KEY, acc.email);
+    await loadAccountData(acc, { restored: false });
+    setInputPassword('');
+    setInputConfirm('');
+    setAuthErrors({});
+  };
+
+  // Restaurar sesión al abrir la app (solo si el usuario activó "Recordarme")
+  useEffect(() => {
+    (async () => {
+      try {
+        const lastEmail = await Storage.getItem(LAST_EMAIL_KEY);
+        if (lastEmail) setInputEmail(lastEmail);
+        const saved = await readJson(SESSION_KEY, null);
+        const sb = getSupabase();
+        if (saved && saved.accountId) {
+          if (saved.kind === 'local') {
+            const accounts = await readJson(ACCOUNTS_KEY, []);
+            const acc = accounts.find((a) => a.id === saved.accountId);
+            if (acc) {
+              setRememberMe(true);
+              await loadAccountData({ accountId: acc.id, kind: 'local', email: acc.email, name: acc.name, plan: 'basic' }, { restored: true });
+            } else {
+              await Storage.removeItem(SESSION_KEY);
+            }
+          } else if (saved.kind === 'cloud' && sb) {
+            const { data } = await sb.auth.getSession();
+            if (data && data.session && data.session.user.id === saved.accountId) {
+              setRememberMe(true);
+              const meta = data.session.user.user_metadata || {};
+              await loadAccountData({ accountId: saved.accountId, kind: 'cloud', email: saved.email, name: saved.name || meta.name || 'Usuario', plan: saved.plan || meta.plan || 'premium' }, { restored: true });
+            } else {
+              await Storage.removeItem(SESSION_KEY);
+            }
+          } else {
+            await Storage.removeItem(SESSION_KEY);
+          }
+        } else if (sb) {
+          // Sin "Recordarme": nos aseguramos de que no quede ninguna sesión cloud viva (solo local, no borra datos)
+          try { await sb.auth.signOut({ scope: 'local' }); } catch (e) { /* sin sesión previa */ }
+        }
+      } catch (e) {
+        console.warn('[Auth] No se pudo restaurar la sesión.');
+      } finally {
+        setAuthChecked(true);
+      }
+    })();
+  }, []);
+
   const toggleForm = () => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setIsLogin(!isLogin);
     setTermsAccepted(false);
+    setAuthErrors({});
   };
 
   const openTermsAndConditions = () => {
     Alert.alert("Documento legal", "Aquí se abrirá el PDF con los términos.");
   };
 
-  const handleAuth = () => {
-    if (!isLogin && !termsAccepted) {
-      Alert.alert("Acción requerida", "Acepta los términos y condiciones para continuar.");
+  const mapCloudError = (error) => {
+    const msg = String((error && error.message) || '').toLowerCase();
+    if (msg.includes('invalid login credentials')) return 'Correo o contraseña incorrectos.';
+    if (msg.includes('email not confirmed')) return 'Confirma tu correo antes de iniciar sesión.';
+    if (msg.includes('already registered') || msg.includes('already been registered')) return 'Ya existe una cuenta con este correo.';
+    if (msg.includes('rate limit') || msg.includes('too many')) return 'Demasiados intentos. Espera un momento e inténtalo de nuevo.';
+    if (msg.includes('network') || msg.includes('fetch')) return 'No se pudo conectar. Revisa tu conexión.';
+    if (msg.includes('password')) return 'La contraseña no cumple los requisitos de seguridad.';
+    return 'No se pudo completar la operación. Inténtalo de nuevo.';
+  };
+
+  const cloudUnavailableMessage = () => (
+    getCloudStatus() === 'missing-lib'
+      ? 'La sincronización en la nube no está disponible en esta versión. Usa el plan básico o instala la librería de Supabase.'
+      : 'La nube no está configurada todavía (faltan las claves de Supabase). Usa el plan básico por ahora.'
+  );
+
+  const handleAuth = async () => {
+    if (isLoading) return;
+    const errors = {};
+    const email = normalizeEmail(inputEmail);
+    const name = inputName.trim();
+
+    if (!EMAIL_REGEX.test(email)) errors.email = 'Introduce un correo electrónico válido.';
+    if (isLogin) {
+      if (!inputPassword) errors.password = 'Introduce tu contraseña.';
+    } else {
+      if (name.length < 2) errors.name = 'Introduce tu nombre (mínimo 2 caracteres).';
+      if (inputPassword.length < MIN_PASSWORD_LENGTH) errors.password = `La contraseña debe tener al menos ${MIN_PASSWORD_LENGTH} caracteres.`;
+      if (inputConfirm !== inputPassword) errors.confirm = 'Las contraseñas no coinciden.';
+      if (!termsAccepted) errors.terms = 'Acepta los términos y condiciones para continuar.';
+    }
+    if (Object.keys(errors).length > 0) {
+      setAuthErrors(errors);
+      if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       return;
     }
 
+    setAuthErrors({});
     setIsLoading(true);
-    let nameToSave = 'Usuario';
-    if (!isLogin && inputName.trim() !== '') {
-      nameToSave = inputName.trim();
-    } else if (isLogin && inputEmail.trim() !== '') {
-      let extractedName = inputEmail.split('@')[0];
-      nameToSave = extractedName.charAt(0).toUpperCase() + extractedName.slice(1);
-    }
+    try {
+      const accounts = await readJson(ACCOUNTS_KEY, []);
+      const localAccount = accounts.find((a) => a.email === email);
 
-    setTimeout(() => {
+      if (isLogin) {
+        if (localAccount) {
+          if (hashPassword(inputPassword, localAccount.salt) !== localAccount.hash) {
+            setAuthErrors({ form: 'Correo o contraseña incorrectos.' });
+            return;
+          }
+          await completeLogin({ accountId: localAccount.id, kind: 'local', email, name: localAccount.name, plan: 'basic' }, rememberMe);
+          return;
+        }
+        const sb = getSupabase();
+        if (!sb) {
+          setAuthErrors({ form: 'No existe ninguna cuenta con ese correo en este dispositivo.' });
+          return;
+        }
+        const { data, error } = await sb.auth.signInWithPassword({ email, password: inputPassword });
+        if (error || !data || !data.user) {
+          setAuthErrors({ form: mapCloudError(error) });
+          return;
+        }
+        const meta = data.user.user_metadata || {};
+        await completeLogin({ accountId: data.user.id, kind: 'cloud', email, name: meta.name || email.split('@')[0], plan: meta.plan || 'premium' }, rememberMe);
+        return;
+      }
+
+      // --- Crear cuenta ---
+      if (localAccount) {
+        setAuthErrors({ email: 'Ya existe una cuenta con este correo.' });
+        return;
+      }
+      if (signupPlan === 'basic') {
+        const salt = randomHex(16);
+        const newAccount = { id: `local_${randomHex(8)}`, email, name, salt, hash: hashPassword(inputPassword, salt), createdAt: Date.now() };
+        await Storage.setItem(ACCOUNTS_KEY, JSON.stringify([...accounts, newAccount]));
+        await completeLogin({ accountId: newAccount.id, kind: 'local', email, name, plan: 'basic' }, rememberMe);
+        return;
+      }
+      const sb = getSupabase();
+      if (!sb) {
+        setAuthErrors({ form: cloudUnavailableMessage() });
+        return;
+      }
+      const { data, error } = await sb.auth.signUp({ email, password: inputPassword, options: { data: { name, plan: signupPlan } } });
+      if (error) {
+        setAuthErrors({ form: mapCloudError(error) });
+        return;
+      }
+      if (data.user && data.user.identities && data.user.identities.length === 0) {
+        setAuthErrors({ email: 'Ya existe una cuenta con este correo.' });
+        return;
+      }
+      if (!data.session) {
+        setIsLogin(true);
+        setInputPassword('');
+        setInputConfirm('');
+        setAuthErrors({ notice: 'Cuenta creada. Revisa tu correo para confirmarla y después inicia sesión.' });
+        return;
+      }
+      await completeLogin({ accountId: data.user.id, kind: 'cloud', email, name, plan: signupPlan }, rememberMe);
+    } catch (e) {
+      console.warn('[Auth] Error inesperado en la autenticación.');
+      setAuthErrors({ form: 'Ha ocurrido un error inesperado. Inténtalo de nuevo.' });
+    } finally {
       setIsLoading(false);
-      setFinalUserName(nameToSave); 
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setCurrentScreen('CurrencySelection');
-    }, 1500);
+    }
   };
 
-  const handleSocialAuth = (provider) => {
+  // Google: flujo OAuth real de Supabase; si falta algo se explica sin simular un login
+  const handleGoogleAuth = async () => {
+    if (isLoading) return;
+    const status = getCloudStatus();
+    const notify = (message) => setCustomAlert({ visible: true, title: 'Google no disponible', message, type: 'error' });
+    if (status === 'missing-lib') return notify('Falta instalar @supabase/supabase-js para usar el acceso con Google.');
+    if (status === 'missing-config') return notify('Faltan las variables EXPO_PUBLIC_SUPABASE_URL y EXPO_PUBLIC_SUPABASE_ANON_KEY, y el proveedor de Google en Supabase.');
+    if (!WebBrowserLib || !ExpoLinkingLib) return notify('Faltan las librerías expo-web-browser y expo-linking para abrir el acceso con Google.');
+    const sb = getSupabase();
     setIsLoading(true);
-    setTimeout(() => {
+    try {
+      const redirectTo = ExpoLinkingLib.createURL('auth-callback');
+      const { data, error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo, skipBrowserRedirect: true } });
+      if (error || !data || !data.url) return notify('No se pudo iniciar el acceso con Google. Revisa la configuración del proveedor en Supabase.');
+      const result = await WebBrowserLib.openAuthSessionAsync(data.url, redirectTo);
+      if (result.type !== 'success' || !result.url) return;
+      const params = parseUrlParams(result.url);
+      if (params.access_token && params.refresh_token) {
+        const { error: setErr } = await sb.auth.setSession({ access_token: params.access_token, refresh_token: params.refresh_token });
+        if (setErr) return notify('No se pudo completar el acceso con Google.');
+      } else if (params.code) {
+        const { error: codeErr } = await sb.auth.exchangeCodeForSession(params.code);
+        if (codeErr) return notify('No se pudo completar el acceso con Google.');
+      } else {
+        return notify(`No se recibió la sesión. Comprueba que ${redirectTo} está en las redirect URLs permitidas de Supabase.`);
+      }
+      const { data: userData } = await sb.auth.getUser();
+      const user = userData && userData.user;
+      if (!user) return notify('No se pudo obtener tu cuenta de Google.');
+      const meta = user.user_metadata || {};
+      await completeLogin({ accountId: user.id, kind: 'cloud', email: normalizeEmail(user.email), name: meta.full_name || meta.name || String(user.email || '').split('@')[0], plan: meta.plan || 'premium' }, rememberMe);
+    } catch (e) {
+      notify('No se pudo completar el acceso con Google.');
+    } finally {
       setIsLoading(false);
-      setFinalUserName(`Usuario de ${provider}`); 
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setCurrentScreen('CurrencySelection');
-    }, 1500);
+    }
+  };
+
+  // Cierre de sesión real: guarda, cierra sesión cloud, limpia la sesión y vacía la memoria (los datos guardados NO se borran)
+  const performLogout = async () => {
+    try { await persistNow(); } catch (e) { /* se guardó lo posible */ }
+    const acc = sessionRef.current;
+    sessionRef.current = null;
+    dataReadyRef.current = null;
+    try {
+      if (acc && acc.kind === 'cloud') {
+        const sb = getSupabase();
+        if (sb) await sb.auth.signOut();
+      }
+    } catch (e) { /* aunque falle la red, la sesión local queda cerrada */ }
+    try { await Storage.removeItem(SESSION_KEY); } catch (e) { /* noop */ }
+    resetAllState();
+    setSession(null);
+    setRememberMe(false);
+    setIsLogin(true);
+    setCurrentScreen('Auth');
+  };
+
+  const handleLogout = () => {
+    closeSettings(() => {
+      Alert.alert(
+        'Cerrar sesión',
+        'Tus datos quedan guardados en tu cuenta. ¿Quieres cerrar sesión?',
+        [
+          { text: 'Cancelar', style: 'cancel' },
+          { text: 'Cerrar sesión', style: 'destructive', onPress: () => { performLogout(); } },
+        ]
+      );
+    });
   };
 
   const toggleCurrency = (currencyId) => {
@@ -833,14 +1386,6 @@ const handlePinPress = (digit) => {
   const toggleBalance = () => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
     setShowBalance(!showBalance);
-  };
-
-  const handleLogout = () => {
-    closeSettings(() => {
-      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-      setCurrentScreen('Auth'); 
-      setIsLogin(true); 
-    });
   };
 
   const handleSettingsOption = (option) => {
@@ -950,11 +1495,7 @@ const handlePinPress = (digit) => {
     setActiveDeposit(updatedDeposit);
     setDeposits(prev => prev.map(d => d.id === updatedDeposit.id ? updatedDeposit : d));
     
-    // 2. MAGIA PREMIUM: Sincronización en la nube silenciosa
-    if (userPlan === 'premium' || userPlan === 'business') {
-      // Arquitectura: Aquí inyectaremos await supabase.from('deposits').upsert(updatedDeposit)
-      console.log("☁️ [Supabase Sync] Subiendo movimiento a la nube en segundo plano...");
-    }
+    // 2. La sincronización en la nube la gestiona maybeSyncToCloud (solo con sesión cloud y plan premium/business)
     
     setIsModalVisible(false);
     setOperationNotes({ 500: 0, 200: 0, 100: 0, 50: 0, 20: 0, 10: 0, 5: 0 });
@@ -1114,82 +1655,164 @@ const handlePinPress = (digit) => {
         {/* Control dinámico de la barra de estado del teléfono */}
         <StatusBar hidden={isFullScreen} barStyle={currentScreen === 'Auth' ? 'dark-content' : 'light-content'} />
 
-        {/* PANTALLA 1: LOGIN / REGISTRO */}
-        {currentScreen === 'Auth' && (
-          <KeyboardAvoidingView style={styles.container} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={20}>
-            <View style={styles.logoContainer}>
-              <Image source={require('./assets/image_e9d0a5.jpg')} style={styles.smallLogo} resizeMode="cover" />
-              <Text style={styles.appName}>SUELTO</Text>
-              <Text style={styles.subtitle}>{isLogin ? 'Bienvenido de nuevo' : 'Crea tu cuenta segura'}</Text>
-            </View>
-
-            <View style={styles.formContainer}>
-              {!isLogin && (
-                <>
-                  <View style={styles.inputWrapper}>
-                    <Ionicons name="person-outline" size={20} color="#64748B" style={styles.inputIcon} />
-                    <TextInput 
-                      style={styles.input} 
-                      placeholder="Nombre completo" 
-                      placeholderTextColor="#94A3B8" 
-                      value={inputName}
-                      onChangeText={setInputName}
-                    />
-                  </View>
-                  <View style={styles.inputWrapper}>
-                    <Ionicons name="at-circle-outline" size={20} color="#64748B" style={styles.inputIcon} />
-                    <TextInput style={styles.input} placeholder="(Nombre)" placeholderTextColor="#94A3B8" autoCapitalize="none" />
-                  </View>
-                </>
-              )}
-              
-              <View style={styles.inputWrapper}>
-                <Ionicons name="mail-outline" size={20} color="#64748B" style={styles.inputIcon} />
-                <TextInput 
-                  style={styles.input} 
-                  placeholder="Correo electrónico" 
-                  placeholderTextColor="#94A3B8" 
-                  keyboardType="email-address" 
-                  autoCapitalize="none" 
-                  value={inputEmail}
-                  onChangeText={setInputEmail}
-                />
-              </View>
-              
-              <View style={styles.inputWrapper}>
-                <Ionicons name="lock-closed-outline" size={20} color="#64748B" style={styles.inputIcon} />
-                <TextInput style={styles.input} placeholder="Contraseña" placeholderTextColor="#94A3B8" secureTextEntry />
+        {/* PANTALLA 1: INICIO DE SESIÓN / CREAR CUENTA */}
+        {currentScreen === 'Auth' && authChecked && (
+          <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={20}>
+            <ScrollView contentContainerStyle={styles.authScroll} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+              <View style={styles.logoContainer}>
+                <Image source={require('./assets/image_e9d0a5.jpg')} style={styles.smallLogo} resizeMode="cover" />
+                <Text style={styles.appName}>SUELTO</Text>
+                <Text style={styles.subtitle}>{isLogin ? 'Bienvenido de nuevo' : 'Crea tu cuenta segura'}</Text>
               </View>
 
-              {!isLogin && (
-                <View style={styles.termsContainer}>
-                  <TouchableOpacity style={[styles.checkbox, termsAccepted && styles.checkboxChecked]} onPress={() => setTermsAccepted(!termsAccepted)} activeOpacity={0.8}>
-                    {termsAccepted && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
+              <View style={styles.authTabs}>
+                {[{ id: true, label: 'Iniciar sesión' }, { id: false, label: 'Crear cuenta' }].map((tab) => (
+                  <TouchableOpacity
+                    key={tab.label}
+                    style={[styles.authTab, isLogin === tab.id && styles.authTabActive]}
+                    onPress={() => { if (isLogin !== tab.id) toggleForm(); }}
+                    disabled={isLoading}
+                    activeOpacity={0.8}
+                  >
+                    <Text style={[styles.authTabText, isLogin === tab.id && styles.authTabTextActive]}>{tab.label}</Text>
                   </TouchableOpacity>
-                  <Text style={styles.termsText}>Acepto los <Text style={styles.termsLink} onPress={openTermsAndConditions}>términos, condiciones y política de privacidad</Text></Text>
-                </View>
-              )}
-
-              <TouchableOpacity style={styles.primaryButton} onPress={handleAuth} disabled={isLoading}>
-                <Text style={styles.primaryButtonText}>{isLoading ? 'Conectando...' : (isLogin ? 'Iniciar Sesión' : 'Registrarse')}</Text>
-              </TouchableOpacity>
-
-              {isLogin && (
-                <View style={styles.socialContainer}>
-                  <Text style={styles.socialText}>O continúa con</Text>
-                  <View style={styles.socialButtonsRow}>
-                    <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialAuth('Google')}><FontAwesome5 name="google" size={20} color="#DB4437" /></TouchableOpacity>
-                    <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialAuth('Apple')}><FontAwesome5 name="apple" size={22} color="#000000" /></TouchableOpacity>
-                    <TouchableOpacity style={styles.socialButton} onPress={() => handleSocialAuth('Facebook')}><FontAwesome5 name="facebook" size={22} color="#4267B2" /></TouchableOpacity>
-                  </View>
-                </View>
-              )}
-
-              <View style={styles.footerContainer}>
-                <Text style={styles.footerText}>{isLogin ? '¿No tienes cuenta? ' : '¿Ya tienes una cuenta? '}</Text>
-                <TouchableOpacity onPress={toggleForm} disabled={isLoading}><Text style={styles.footerLink}>{isLogin ? 'Regístrate' : 'Inicia Sesión'}</Text></TouchableOpacity>
+                ))}
               </View>
-            </View>
+
+              <View style={styles.formContainer}>
+                {Boolean(authErrors.notice) && (
+                  <View style={styles.authNoticeBox}><Text style={styles.authNoticeText}>{authErrors.notice}</Text></View>
+                )}
+                {Boolean(authErrors.form) && (
+                  <View style={styles.authFormErrorBox}><Text style={styles.authFormErrorText}>{authErrors.form}</Text></View>
+                )}
+
+                {!isLogin && (
+                  <>
+                    <View style={[styles.inputWrapper, Boolean(authErrors.name) && styles.inputWrapperError]}>
+                      <Ionicons name="person-outline" size={20} color="#64748B" style={styles.inputIcon} />
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Nombre"
+                        placeholderTextColor="#94A3B8"
+                        value={inputName}
+                        onChangeText={(t) => { setInputName(t); clearAuthError('name'); }}
+                        autoCapitalize="words"
+                      />
+                    </View>
+                    {Boolean(authErrors.name) && <Text style={styles.authErrorText}>{authErrors.name}</Text>}
+                  </>
+                )}
+
+                <View style={[styles.inputWrapper, Boolean(authErrors.email) && styles.inputWrapperError]}>
+                  <Ionicons name="mail-outline" size={20} color="#64748B" style={styles.inputIcon} />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Correo electrónico"
+                    placeholderTextColor="#94A3B8"
+                    keyboardType="email-address"
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    value={inputEmail}
+                    onChangeText={(t) => { setInputEmail(t); clearAuthError('email'); }}
+                  />
+                </View>
+                {Boolean(authErrors.email) && <Text style={styles.authErrorText}>{authErrors.email}</Text>}
+
+                <View style={[styles.inputWrapper, Boolean(authErrors.password) && styles.inputWrapperError]}>
+                  <Ionicons name="lock-closed-outline" size={20} color="#64748B" style={styles.inputIcon} />
+                  <TextInput
+                    style={styles.input}
+                    placeholder="Contraseña"
+                    placeholderTextColor="#94A3B8"
+                    secureTextEntry={!showPassword}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    value={inputPassword}
+                    onChangeText={(t) => { setInputPassword(t); clearAuthError('password'); }}
+                  />
+                  <TouchableOpacity onPress={() => setShowPassword(!showPassword)} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                    <Ionicons name={showPassword ? 'eye-off-outline' : 'eye-outline'} size={20} color="#64748B" />
+                  </TouchableOpacity>
+                </View>
+                {Boolean(authErrors.password) && <Text style={styles.authErrorText}>{authErrors.password}</Text>}
+
+                {!isLogin && (
+                  <>
+                    <View style={[styles.inputWrapper, Boolean(authErrors.confirm) && styles.inputWrapperError]}>
+                      <Ionicons name="shield-checkmark-outline" size={20} color="#64748B" style={styles.inputIcon} />
+                      <TextInput
+                        style={styles.input}
+                        placeholder="Confirmar contraseña"
+                        placeholderTextColor="#94A3B8"
+                        secureTextEntry={!showPassword}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        value={inputConfirm}
+                        onChangeText={(t) => { setInputConfirm(t); clearAuthError('confirm'); }}
+                      />
+                    </View>
+                    {Boolean(authErrors.confirm) && <Text style={styles.authErrorText}>{authErrors.confirm}</Text>}
+
+                    <Text style={styles.authSectionLabel}>Plan inicial</Text>
+                    <View style={styles.planChipsRow}>
+                      {[
+                        { id: 'basic', label: 'Básico', sub: 'Solo en tu dispositivo' },
+                        { id: 'premium', label: 'Premium', sub: 'Con nube' },
+                        { id: 'business', label: 'Business', sub: 'Nube y negocio' },
+                      ].map((plan) => (
+                        <TouchableOpacity
+                          key={plan.id}
+                          style={[styles.planChip, signupPlan === plan.id && styles.planChipActive]}
+                          onPress={() => setSignupPlan(plan.id)}
+                          activeOpacity={0.85}
+                        >
+                          <Text style={[styles.planChipTitle, signupPlan === plan.id && styles.planChipTitleActive]}>{plan.label}</Text>
+                          <Text style={[styles.planChipSub, signupPlan === plan.id && styles.planChipSubActive]}>{plan.sub}</Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+
+                    <View style={styles.termsContainer}>
+                      <TouchableOpacity style={[styles.checkbox, termsAccepted && styles.checkboxChecked]} onPress={() => { setTermsAccepted(!termsAccepted); clearAuthError('terms'); }} activeOpacity={0.8}>
+                        {termsAccepted && <Ionicons name="checkmark" size={16} color="#FFFFFF" />}
+                      </TouchableOpacity>
+                      <Text style={styles.termsText}>Acepto los <Text style={styles.termsLink} onPress={openTermsAndConditions}>términos, condiciones y política de privacidad</Text></Text>
+                    </View>
+                    {Boolean(authErrors.terms) && <Text style={[styles.authErrorText, { marginTop: -12 }]}>{authErrors.terms}</Text>}
+                  </>
+                )}
+
+                {isLogin && (
+                  <View style={styles.rememberRow}>
+                    <Switch
+                      value={rememberMe}
+                      onValueChange={setRememberMe}
+                      trackColor={{ false: '#CBD5E1', true: '#12264C' }}
+                      thumbColor="#FFFFFF"
+                    />
+                    <Text style={styles.rememberText}>Recordarme</Text>
+                  </View>
+                )}
+
+                <TouchableOpacity style={[styles.primaryButton, isLoading && { opacity: 0.7 }]} onPress={handleAuth} disabled={isLoading}>
+                  <Text style={styles.primaryButtonText}>{isLoading ? 'Conectando...' : (isLogin ? 'Iniciar sesión' : 'Crear cuenta')}</Text>
+                </TouchableOpacity>
+
+                <View style={styles.socialContainer}>
+                  <Text style={styles.socialText}>o</Text>
+                  <TouchableOpacity style={styles.googleButton} onPress={handleGoogleAuth} disabled={isLoading} activeOpacity={0.85}>
+                    <FontAwesome5 name="google" size={18} color="#DB4437" />
+                    <Text style={styles.googleButtonText}>Continuar con Google</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <View style={styles.footerContainer}>
+                  <Text style={styles.footerText}>{isLogin ? '¿No tienes cuenta? ' : '¿Ya tienes una cuenta? '}</Text>
+                  <TouchableOpacity onPress={toggleForm} disabled={isLoading}><Text style={styles.footerLink}>{isLogin ? 'Crear cuenta' : 'Iniciar sesión'}</Text></TouchableOpacity>
+                </View>
+              </View>
+            </ScrollView>
           </KeyboardAvoidingView>
         )}
 
@@ -3444,7 +4067,6 @@ const handlePinPress = (digit) => {
                     } else {
                       // Subiendo desde Básico
                       setUserPlan('premium');
-                      console.log("☁️ [Supabase Sync] Subiendo historial completo a la nube...", deposits);
                       if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
                       setCustomAlert({ 
                         visible: true, 
@@ -4608,9 +5230,7 @@ const handlePinPress = (digit) => {
               onPress={() => {
                 setAccountSwitchModal(false);
                 if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-                LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-                setCurrentScreen('Auth');
-                setIsLogin(true);
+                performLogout();
               }}
             >
               <Text style={{ color: theme.bg, fontSize: 15, fontWeight: '800' }}>Continuar</Text>
@@ -4850,6 +5470,30 @@ const styles = StyleSheet.create({
   footerContainer: { flexDirection: 'row', justifyContent: 'center', marginTop: 32 },
   footerText: { color: '#64748B', fontSize: 15 },
   footerLink: { color: '#D4A387', fontSize: 15, fontWeight: '700' },
+  authScroll: { flexGrow: 1, justifyContent: 'center', paddingHorizontal: 24, paddingVertical: 24 },
+  authTabs: { flexDirection: 'row', backgroundColor: '#E2E8F0', borderRadius: 14, padding: 4, marginBottom: 24 },
+  authTab: { flex: 1, paddingVertical: 10, borderRadius: 10, alignItems: 'center' },
+  authTabActive: { backgroundColor: '#FFFFFF' },
+  authTabText: { fontSize: 14, fontWeight: '600', color: '#64748B' },
+  authTabTextActive: { color: '#12264C', fontWeight: '800' },
+  inputWrapperError: { borderColor: '#F44336' },
+  authErrorText: { color: '#F44336', fontSize: 12, marginTop: -10, marginBottom: 12, marginLeft: 6 },
+  authFormErrorBox: { backgroundColor: 'rgba(244, 67, 54, 0.1)', borderRadius: 12, padding: 12, marginBottom: 16 },
+  authFormErrorText: { color: '#C62828', fontSize: 13, fontWeight: '600' },
+  authNoticeBox: { backgroundColor: 'rgba(76, 175, 80, 0.12)', borderRadius: 12, padding: 12, marginBottom: 16 },
+  authNoticeText: { color: '#2E7D32', fontSize: 13, fontWeight: '600' },
+  authSectionLabel: { fontSize: 13, fontWeight: '700', color: '#64748B', marginBottom: 8, marginLeft: 4 },
+  planChipsRow: { flexDirection: 'row', gap: 8, marginBottom: 20 },
+  planChip: { flex: 1, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 14, paddingVertical: 10, paddingHorizontal: 8, alignItems: 'center' },
+  planChipActive: { backgroundColor: '#12264C', borderColor: '#12264C' },
+  planChipTitle: { fontSize: 14, fontWeight: '800', color: '#12264C' },
+  planChipTitleActive: { color: '#FFFFFF' },
+  planChipSub: { fontSize: 10, color: '#64748B', marginTop: 2, textAlign: 'center' },
+  planChipSubActive: { color: '#CBD5E1' },
+  rememberRow: { flexDirection: 'row', alignItems: 'center', marginBottom: 12, marginLeft: -2 },
+  rememberText: { color: '#12264C', fontSize: 14, fontWeight: '600', marginLeft: 8 },
+  googleButton: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', width: '100%', height: 52, backgroundColor: '#FFFFFF', borderRadius: 14, borderWidth: 1, borderColor: '#E2E8F0' },
+  googleButtonText: { color: '#12264C', fontSize: 15, fontWeight: '700', marginLeft: 10 },
 
   currencyContainer: { flex: 1, paddingTop: 20 },
   currencyHeader: { paddingHorizontal: 24, marginBottom: 24, marginTop: 20 },
