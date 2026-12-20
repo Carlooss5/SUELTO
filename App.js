@@ -1138,7 +1138,7 @@ const handlePinPress = (digit) => {
                   </View>
                   <View style={styles.inputWrapper}>
                     <Ionicons name="at-circle-outline" size={20} color="#64748B" style={styles.inputIcon} />
-                    <TextInput style={styles.input} placeholder="Nombre de usuario" placeholderTextColor="#94A3B8" autoCapitalize="none" />
+                    <TextInput style={styles.input} placeholder="(Nombre)" placeholderTextColor="#94A3B8" autoCapitalize="none" />
                   </View>
                 </>
               )}
@@ -1423,7 +1423,7 @@ const handlePinPress = (digit) => {
                         }}
                       >
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                          <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '600' }}>Progreso de bóvedas</Text>
+                          <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '600' }}>Objetivos de ahorro</Text>
                           {userPlan !== 'basic' && <View style={{backgroundColor: theme.iconBg, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8}}><Text style={{color: theme.accent, fontSize: 10, fontWeight: 'bold'}}>EDITAR META</Text></View>}
                         </View>
                         
@@ -2844,7 +2844,7 @@ const handlePinPress = (digit) => {
               <Text style={styles.settingsSectionTitle}>PERFIL DEL USUARIO</Text>
               <View style={styles.settingsBlock}>
                 <View style={styles.settingsRow}>
-                  <Text style={[styles.settingsRowLabel, { flexShrink: 1, marginRight: 12 }]} numberOfLines={1} ellipsizeMode="tail">Editar nombre de usuario</Text>
+                  <Text style={[styles.settingsRowLabel, { flexShrink: 1, marginRight: 12 }]} numberOfLines={1} ellipsizeMode="tail">Editar nombre</Text>
                   <TextInput 
                     style={[styles.settingsTextInput, { flexShrink: 1 }]}
                     numberOfLines={1}
