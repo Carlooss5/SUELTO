@@ -24,7 +24,8 @@
         {
           "hidden": true
         }
-      ]
+      ],
+      "expo-web-browser"
     ],
     "android": {
       "package": "com.anonymous.sueltoapp"
