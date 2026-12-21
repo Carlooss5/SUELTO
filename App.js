@@ -19,7 +19,8 @@ import {
   AppState,
   Linking,
   Dimensions,
-  PanResponder
+  PanResponder,
+  Easing
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { useEventListener } from 'expo';
@@ -291,7 +292,288 @@ const parseUrlParams = (url) => {
   });
   return out;
 };
+const RESCUE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 32 símbolos sin ambiguos (sin sesgo al usar bytes)
+const generateRescueCode = () => {
+  const hex = randomHex(8);
+  let out = '';
+  for (let i = 0; i < 8; i++) out += RESCUE_ALPHABET[parseInt(hex.slice(i * 2, i * 2 + 2), 16) % RESCUE_ALPHABET.length];
+  return out;
+};
+const normalizeRescueCode = (text) => String(text || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const formatRescueCode = (code) => (code ? `${code.slice(0, 4)}-${code.slice(4)}` : '');
 // </auth-helpers>
+
+// Reloj digital con segundos: el intervalo solo re-renderiza este componente, no toda la app
+const LiveClock = ({ theme }) => {
+  const [now, setNow] = useState(new Date());
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(id);
+  }, []);
+  const pad = (n) => String(n).padStart(2, '0');
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'baseline', justifyContent: 'center', alignSelf: 'flex-end', minWidth: 104, backgroundColor: theme.cardBg, borderColor: theme.cardBorder, borderWidth: 1, borderRadius: 12, paddingHorizontal: 16, paddingVertical: 4, marginBottom: 6 }}>
+      <Text style={{ color: theme.textMain, fontSize: 15, fontWeight: '700', letterSpacing: 0.5, fontVariant: ['tabular-nums'] }}>{pad(now.getHours())}:{pad(now.getMinutes())}</Text>
+      <Text style={{ color: theme.textSub, fontSize: 11, fontWeight: '600', opacity: 0.8, letterSpacing: 0.5, fontVariant: ['tabular-nums'] }}>:{pad(now.getSeconds())}</Text>
+    </View>
+  );
+};
+
+// Barra de progreso de metas: al llegar al 100% se vuelve verde, brilla, barre luz y lanza un estallido de partículas
+const GOAL_PARTICLES = Array.from({ length: 10 }, (_, i) => {
+  const angle = (i / 10) * Math.PI * 2;
+  return { dx: Math.cos(angle) * 34, dy: Math.sin(angle) * 22 - 6, color: ['#10B981', '#34D399', '#FBBF24', '#FFFFFF'][i % 4] };
+});
+const GoalProgressBar = ({ perc, reached, accent, trackColor }) => {
+  const SUCCESS = '#10B981';
+  const [barWidth, setBarWidth] = useState(0);
+  const widthAnim = useRef(new Animated.Value(0)).current;   // solo JS (width)
+  const pulse = useRef(new Animated.Value(0)).current;       // solo nativo
+  const shimmer = useRef(new Animated.Value(0)).current;     // solo nativo
+  const burst = useRef(new Animated.Value(0)).current;       // solo nativo
+  const burstedRef = useRef(false);
+
+  useEffect(() => {
+    Animated.timing(widthAnim, { toValue: perc, duration: 700, useNativeDriver: false }).start();
+  }, [perc]);
+
+  useEffect(() => {
+    if (!reached) {
+      burstedRef.current = false;
+      return undefined;
+    }
+    const pulseLoop = Animated.loop(Animated.sequence([
+      Animated.timing(pulse, { toValue: 1, duration: 900, useNativeDriver: true }),
+      Animated.timing(pulse, { toValue: 0, duration: 900, useNativeDriver: true }),
+    ]));
+    const shimmerLoop = Animated.loop(Animated.sequence([
+      Animated.timing(shimmer, { toValue: 1, duration: 1600, useNativeDriver: true }),
+      Animated.delay(900),
+      Animated.timing(shimmer, { toValue: 0, duration: 0, useNativeDriver: true }),
+    ]));
+    pulseLoop.start();
+    shimmerLoop.start();
+    if (!burstedRef.current) {
+      burstedRef.current = true;
+      burst.setValue(0);
+      Animated.timing(burst, { toValue: 1, duration: 1100, useNativeDriver: true }).start();
+    }
+    return () => { pulseLoop.stop(); shimmerLoop.stop(); };
+  }, [reached]);
+
+  const fillWidth = widthAnim.interpolate({ inputRange: [0, 100], outputRange: ['0%', '100%'], extrapolate: 'clamp' });
+  const ringScale = burst.interpolate({ inputRange: [0, 1], outputRange: [0.3, 2.6] });
+  const ringOpacity = burst.interpolate({ inputRange: [0, 0.15, 1], outputRange: [0, 0.8, 0] });
+
+  return (
+    <View style={{ height: 12 }} onLayout={(e) => setBarWidth(e.nativeEvent.layout.width)}>
+      <View style={{ height: 12, backgroundColor: trackColor, borderRadius: 6, overflow: 'hidden' }}>
+        <Animated.View style={{ width: fillWidth, height: '100%', backgroundColor: reached ? SUCCESS : accent, borderRadius: 6, overflow: 'hidden' }}>
+          {reached && (
+            <>
+              <Animated.View pointerEvents="none" style={{ ...StyleSheet.absoluteFillObject, backgroundColor: '#FFFFFF', opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0, 0.28] }) }} />
+              <Animated.View
+                pointerEvents="none"
+                style={{
+                  position: 'absolute', top: 0, bottom: 0, width: 36, backgroundColor: 'rgba(255,255,255,0.55)',
+                  transform: [{ translateX: shimmer.interpolate({ inputRange: [0, 1], outputRange: [-40, Math.max(barWidth, 60)] }) }, { skewX: '-20deg' }],
+                }}
+              />
+            </>
+          )}
+        </Animated.View>
+      </View>
+      {reached && barWidth > 0 && (
+        <View pointerEvents="none" style={{ position: 'absolute', left: barWidth - 6, top: 0, width: 12, height: 12, alignItems: 'center', justifyContent: 'center' }}>
+          <Animated.View style={{ position: 'absolute', width: 12, height: 12, borderRadius: 6, borderWidth: 2, borderColor: SUCCESS, opacity: ringOpacity, transform: [{ scale: ringScale }] }} />
+          {GOAL_PARTICLES.map((pt, i) => (
+            <Animated.View
+              key={`goal-p-${i}`}
+              style={{
+                position: 'absolute', width: 5, height: 5, borderRadius: 2.5, backgroundColor: pt.color,
+                opacity: burst.interpolate({ inputRange: [0, 0.1, 1], outputRange: [0, 1, 0] }),
+                transform: [
+                  { translateX: burst.interpolate({ inputRange: [0, 1], outputRange: [0, pt.dx] }) },
+                  { translateY: burst.interpolate({ inputRange: [0, 1], outputRange: [0, pt.dy] }) },
+                  { scale: burst.interpolate({ inputRange: [0, 1], outputRange: [1, 0.4] }) },
+                ],
+              }}
+            />
+          ))}
+        </View>
+      )}
+    </View>
+  );
+};
+
+// Entrada suave de pantallas/secciones: fundido + leve deslizamiento vertical (solo driver nativo)
+const FadeSlideView = ({ style, children, duration = 250, offset = 12, ...rest }) => {
+  const progress = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const anim = Animated.timing(progress, { toValue: 1, duration, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+    anim.start();
+    return () => anim.stop();
+  }, []);
+  return (
+    <Animated.View
+      {...rest}
+      style={[style, { opacity: progress, transform: [{ translateY: progress.interpolate({ inputRange: [0, 1], outputRange: [offset, 0] }) }] }]}
+    >
+      {children}
+    </Animated.View>
+  );
+};
+
+// TouchableOpacity con micro-feedback de pulsación (escala 0.97 y retorno suave)
+const ScaleTouchable = ({ style, onPressIn, onPressOut, ...rest }) => {
+  const scale = useRef(new Animated.Value(1)).current;
+  const animateTo = (toValue) => Animated.spring(scale, { toValue, friction: 6, tension: 220, useNativeDriver: true }).start();
+  return (
+    <TouchableOpacity
+      activeOpacity={0.85}
+      {...rest}
+      style={[style, { transform: [{ scale }] }]}
+      onPressIn={(e) => { animateTo(0.97); if (onPressIn) onPressIn(e); }}
+      onPressOut={(e) => { animateTo(1); if (onPressOut) onPressOut(e); }}
+    />
+  );
+};
+
+// Pulso suave (fundido + escala) cuando cambia la divisa de la cifra que envuelve
+const CurrencyPulse = ({ currencyId, style, children }) => {
+  const v = useRef(new Animated.Value(1)).current;
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) { firstRun.current = false; return undefined; }
+    v.setValue(0);
+    const anim = Animated.timing(v, { toValue: 1, duration: 420, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+    anim.start();
+    return () => anim.stop();
+  }, [currencyId]);
+  return (
+    <Animated.View style={[style, { opacity: v.interpolate({ inputRange: [0, 1], outputRange: [0.2, 1] }), transform: [{ scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.94, 1] }) }] }]}>
+      {children}
+    </Animated.View>
+  );
+};
+
+// Billete de la divisa: imagen .png para el euro y tarjeta elegante para el resto
+const CurrencyBill = ({ currencyId, theme }) => {
+  const symbol = (CURRENCIES.find((c) => c.id === currencyId) || {}).symbol || '';
+  if (currencyId === 'EUR') {
+    return <Image source={EURO_IMAGES[20]} style={{ width: 46, height: 26, resizeMode: 'contain', borderRadius: 3 }} />;
+  }
+  return (
+    <View style={{ width: 46, height: 26, borderRadius: 5, borderWidth: 1, borderColor: theme.accent, backgroundColor: theme.iconBg, alignItems: 'center', justifyContent: 'center', flexDirection: 'row' }}>
+      <Text style={{ color: theme.accent, fontSize: 10, fontWeight: '800' }}>{symbol.length > 2 ? currencyId : `${currencyId} ${symbol}`}</Text>
+    </View>
+  );
+};
+
+// Intercambio de billete al cambiar de divisa: el anterior gira y se desvanece mientras entra el nuevo desde el lado opuesto
+const CurrencySwap = ({ currencyId, theme }) => {
+  const [leaving, setLeaving] = useState(null);
+  const currentRef = useRef(currencyId);
+  const t = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (currentRef.current === currencyId) return undefined;
+    setLeaving(currentRef.current);
+    currentRef.current = currencyId;
+    t.setValue(0);
+    const anim = Animated.timing(t, { toValue: 1, duration: 420, easing: Easing.out(Easing.cubic), useNativeDriver: true });
+    anim.start(({ finished }) => { if (finished) setLeaving(null); });
+    return () => anim.stop();
+  }, [currencyId]);
+  return (
+    <View pointerEvents="none" style={{ width: 50, height: 30, justifyContent: 'center', alignItems: 'center', marginRight: 10 }}>
+      {leaving !== null && (
+        <Animated.View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            opacity: t.interpolate({ inputRange: [0, 0.6, 1], outputRange: [1, 0.2, 0] }),
+            transform: [{ translateX: t.interpolate({ inputRange: [0, 1], outputRange: [0, -36] }) }, { scaleX: t.interpolate({ inputRange: [0, 1], outputRange: [1, 0.3] }) }],
+          }}
+        >
+          <CurrencyBill currencyId={leaving} theme={theme} />
+        </Animated.View>
+      )}
+      <Animated.View
+        style={{
+          opacity: t.interpolate({ inputRange: [0, 0.35, 1], outputRange: [0, 0, 1] }),
+          transform: [{ translateX: t.interpolate({ inputRange: [0, 1], outputRange: [36, 0] }) }, { scaleX: t.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }) }],
+        }}
+      >
+        <CurrencyBill currencyId={currencyId} theme={theme} />
+      </Animated.View>
+    </View>
+  );
+};
+
+// Pantalla de carga tras iniciar sesión (puramente visual): fade-in, logo con pulso, texto por pasos y barra de progreso
+const LOGIN_LOADING_STEPS = ['Verificando sesión…', 'Preparando tus bóvedas…', 'Listo'];
+const LOGIN_LOADING_DURATION = 1150;
+const LoginLoadingOverlay = ({ theme, onFinished }) => {
+  const [step, setStep] = useState(0);
+  const [closing, setClosing] = useState(false);
+  const fade = useRef(new Animated.Value(0)).current;      // opacidad del overlay (nativo)
+  const pulse = useRef(new Animated.Value(0)).current;     // pulso del logo (nativo)
+  const progress = useRef(new Animated.Value(0)).current;  // scaleX de la barra (nativo)
+  const textFade = useRef(new Animated.Value(1)).current;  // fundido del texto de estado (nativo)
+  const onFinishedRef = useRef(onFinished);
+  onFinishedRef.current = onFinished;
+
+  useEffect(() => {
+    const timers = [];
+    const pulseLoop = Animated.loop(Animated.sequence([
+      Animated.timing(pulse, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+      Animated.timing(pulse, { toValue: 0, duration: 700, easing: Easing.inOut(Easing.quad), useNativeDriver: true }),
+    ]));
+    const fadeIn = Animated.timing(fade, { toValue: 1, duration: 200, useNativeDriver: true });
+    const bar = Animated.timing(progress, { toValue: 1, duration: LOGIN_LOADING_DURATION, easing: Easing.inOut(Easing.cubic), useNativeDriver: true });
+    let fadeOut = null;
+    fadeIn.start();
+    pulseLoop.start();
+    bar.start(({ finished }) => {
+      if (!finished) return;
+      setClosing(true);
+      fadeOut = Animated.timing(fade, { toValue: 0, duration: 250, useNativeDriver: true });
+      fadeOut.start(({ finished: done }) => { if (done && onFinishedRef.current) onFinishedRef.current(); });
+    });
+    // El texto cambia con suavidad en 3 pasos
+    [0.4, 0.8].forEach((ratio, i) => {
+      timers.push(setTimeout(() => {
+        Animated.timing(textFade, { toValue: 0, duration: 110, useNativeDriver: true }).start(() => {
+          setStep(i + 1);
+          Animated.timing(textFade, { toValue: 1, duration: 160, useNativeDriver: true }).start();
+        });
+      }, LOGIN_LOADING_DURATION * ratio));
+    });
+    return () => {
+      timers.forEach(clearTimeout);
+      pulseLoop.stop();
+      fadeIn.stop();
+      bar.stop();
+      if (fadeOut) fadeOut.stop();
+    };
+  }, []);
+
+  return (
+    <Animated.View
+      pointerEvents={closing ? 'none' : 'auto'}
+      style={{ ...StyleSheet.absoluteFillObject, zIndex: 10000, elevation: 10000, backgroundColor: theme.bg, justifyContent: 'center', alignItems: 'center', opacity: fade }}
+    >
+      <Animated.View style={{ alignItems: 'center', transform: [{ scale: pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.08] }) }], opacity: pulse.interpolate({ inputRange: [0, 1], outputRange: [0.85, 1] }) }}>
+        <Image source={require('./assets/image_e9d0a5.jpg')} style={{ width: 96, height: 76, borderRadius: 18, marginBottom: 14 }} resizeMode="cover" />
+        <Text style={{ color: theme.textMain, fontSize: 26, fontWeight: '800', letterSpacing: 2 }}>SUELTO</Text>
+      </Animated.View>
+      <Animated.Text style={{ color: theme.textSub, fontSize: 14, marginTop: 36, marginBottom: 18, opacity: textFade }}>{LOGIN_LOADING_STEPS[step]}</Animated.Text>
+      <View style={{ width: 200, height: 4, borderRadius: 2, backgroundColor: theme.iconBg, overflow: 'hidden' }}>
+        <Animated.View style={{ width: '100%', height: '100%', borderRadius: 2, backgroundColor: theme.accent, transform: [{ translateX: -100 }, { scaleX: progress }, { translateX: 100 }] }} />
+      </View>
+    </Animated.View>
+  );
+};
 
 const Odometer = ({ value }) => {
   const [displayValue, setDisplayValue] = useState(0);
@@ -447,6 +729,7 @@ export default function App() {
 
   // --- ESTADOS PREMIUM: METAS DE AHORRO ---
   const [customGoals, setCustomGoals] = useState({}); 
+  const [goalVaultId, setGoalVaultId] = useState(null); // bóveda elegida para metas y gráfico de progreso
   const [isGoalModalVisible, setIsGoalModalVisible] = useState(false);
   const [tempGoalInput, setTempGoalInput] = useState('');
 
@@ -923,6 +1206,10 @@ const handlePinPress = (digit) => {
   const [authErrors, setAuthErrors] = useState({});
   const [authChecked, setAuthChecked] = useState(false);
   const [session, setSession] = useState(null); // { accountId, kind: 'local' | 'cloud', email, name }
+  const [rescueModal, setRescueModal] = useState({ visible: false, code: '', title: 'Guarda tu código de rescate' });
+  const [loginLoading, setLoginLoading] = useState(false); // overlay visual tras iniciar sesión
+  const pendingRescueRef = useRef(null); // código de rescate a mostrar cuando termine el overlay
+  const [rescueCode, setRescueCode] = useState(''); // código de rescate de la cuenta (se guarda en sus datos)
 
   const sessionRef = useRef(null);
   const dataReadyRef = useRef(null); // accountId cuyos datos ya están cargados en memoria
@@ -942,7 +1229,7 @@ const handlePinPress = (digit) => {
     isPinEnabled, userPin, panicPin, isBiometricEnabled,
     hasCompletedBusinessSetup, masterPin, employees, teamMode,
     isRegisterOpen, registerOpenTime, registerOpenedBy, registerLog, registerBaseNotes,
-    registerSales, registerExpenses, registerBaseAmount, registerHistory,
+    registerSales, registerExpenses, registerBaseAmount, registerHistory, rescueCode,
   };
   latestSnapshotRef.current = snapshotData;
   const snapshotJson = JSON.stringify(snapshotData);
@@ -977,6 +1264,7 @@ const handlePinPress = (digit) => {
     setRegisterExpenses(s.registerExpenses ?? 0);
     setRegisterBaseAmount(s.registerBaseAmount ?? '');
     setRegisterHistory(s.registerHistory ?? []);
+    setRescueCode(s.rescueCode ?? '');
   };
 
   // Deja TODA la memoria de la app como en una instalación nueva (sin tocar el almacenamiento)
@@ -1087,6 +1375,13 @@ const handlePinPress = (digit) => {
       setFinalUserName(acc.name || 'Usuario');
       setUserPlan(acc.plan || 'basic');
     }
+    if (!snap || !snap.rescueCode) {
+      const newCode = generateRescueCode();
+      setRescueCode(newCode);
+      if (!snap) {
+        pendingRescueRef.current = newCode;
+      }
+    }
     sessionRef.current = acc;
     dataReadyRef.current = acc.accountId;
     setSession(acc);
@@ -1095,10 +1390,20 @@ const handlePinPress = (digit) => {
     if (restored && snap && snap.isPinEnabled && snap.userPin) setLockMode('unlock');
   };
 
+  const handleLoginLoadingFinished = () => {
+    setLoginLoading(false);
+    const code = pendingRescueRef.current;
+    if (code) {
+      pendingRescueRef.current = null;
+      setTimeout(() => setRescueModal({ visible: true, code, title: 'Guarda tu código de rescate' }), 150);
+    }
+  };
+
   const completeLogin = async (acc, remember) => {
     if (remember) await Storage.setItem(SESSION_KEY, JSON.stringify({ accountId: acc.accountId, kind: acc.kind, email: acc.email, name: acc.name, plan: acc.plan }));
     else await Storage.removeItem(SESSION_KEY);
     await Storage.setItem(LAST_EMAIL_KEY, acc.email);
+    setLoginLoading(true);
     await loadAccountData(acc, { restored: false });
     setInputPassword('');
     setInputConfirm('');
@@ -1338,6 +1643,294 @@ const handlePinPress = (digit) => {
       );
     });
   };
+
+  // ---------------------------------------------------------------------------
+  // CAMBIO Y RECUPERACIÓN DE PINS Y CONTRASEÑA
+  // ---------------------------------------------------------------------------
+  const [pinFlow, setPinFlow] = useState(null); // { target: 'app' | 'master', mode: 'change' | 'reset' | 'rescue', step, newPin, usedCode }
+  const [pinFlowDigits, setPinFlowDigits] = useState('');
+  const [pinFlowText, setPinFlowText] = useState('');
+  const [pinFlowError, setPinFlowError] = useState('');
+  const [pinFlowBusy, setPinFlowBusy] = useState(false);
+
+  const [recStep, setRecStep] = useState(null); // null | 'email' | 'local' | 'sent' | 'new-password'
+  const [recEmail, setRecEmail] = useState('');
+  const [recCode, setRecCode] = useState('');
+  const [recPassword, setRecPassword] = useState('');
+  const [recConfirm, setRecConfirm] = useState('');
+  const [recError, setRecError] = useState('');
+  const [recBusy, setRecBusy] = useState(false);
+
+  const currentPinFor = (target) => (target === 'master' ? masterPin : userPin);
+
+  const closePinFlow = () => {
+    setPinFlow(null);
+    setPinFlowDigits('');
+    setPinFlowText('');
+    setPinFlowError('');
+    setPinFlowBusy(false);
+  };
+
+  const openPinFlow = (target, mode) => {
+    let step = 'current';
+    if (mode === 'reset') step = 'method';
+    if (mode === 'rescue') step = (isPinEnabled && userPin) ? 'verify-pin' : 'verify-password';
+    setPinFlow({ target, mode, step, newPin: '', usedCode: false });
+    setPinFlowDigits('');
+    setPinFlowText('');
+    setPinFlowError('');
+    setPinFlowBusy(false);
+  };
+
+  const goPinStep = (step, extra = {}) => {
+    setPinFlow((prev) => (prev ? { ...prev, step, ...extra } : prev));
+    setPinFlowDigits('');
+    setPinFlowText('');
+    setPinFlowError('');
+  };
+
+  const failPinStep = (message) => {
+    setPinFlowDigits('');
+    setPinFlowError(message);
+    if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+  };
+
+  // Verifica la contraseña real de la cuenta activa (local: SHA-256 + sal; nube: reautenticación con Supabase)
+  const verifyAccountPassword = async (password) => {
+    const acc = sessionRef.current;
+    if (!acc) return { ok: false, error: 'No hay ninguna sesión activa.' };
+    try {
+      if (acc.kind === 'local') {
+        const accounts = await readJson(ACCOUNTS_KEY, []);
+        const found = accounts.find((a) => a.id === acc.accountId);
+        if (found && hashPassword(password, found.salt) === found.hash) return { ok: true };
+        return { ok: false, error: 'Contraseña incorrecta.' };
+      }
+      const sb = getSupabase();
+      if (!sb) return { ok: false, error: cloudUnavailableMessage() };
+      const { error } = await sb.auth.signInWithPassword({ email: acc.email, password });
+      if (error) return { ok: false, error: 'Contraseña incorrecta o sin conexión.' };
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: 'No se pudo verificar la contraseña.' };
+    }
+  };
+
+  const regenerateRescueCode = () => {
+    const code = generateRescueCode();
+    setRescueCode(code);
+    if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    return code;
+  };
+
+  const applyNewPin = (value) => {
+    const { target, mode, usedCode } = pinFlow;
+    if (target === 'master') {
+      setMasterPin(value);
+    } else {
+      setUserPin(value);
+      setIsPinEnabled(true);
+      if (lockMode === 'unlock') { setLockMode('none'); setEnteredPin(''); }
+    }
+    closePinFlow();
+    if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    setTimeout(() => {
+      if (mode === 'reset' && usedCode) {
+        Alert.alert('PIN actualizado', 'Has usado tu código de rescate. Te recomendamos generar uno nuevo.', [
+          { text: 'Ahora no', style: 'cancel' },
+          { text: 'Generar código nuevo', onPress: () => { const c = regenerateRescueCode(); setTimeout(() => setRescueModal({ visible: true, code: c, title: 'Guarda tu nuevo código de rescate' }), 400); } },
+        ]);
+      } else {
+        Alert.alert('PIN actualizado', target === 'master' ? 'Tu PIN maestro de negocio se ha cambiado.' : 'Tu PIN de acceso se ha cambiado.');
+      }
+    }, 450);
+  };
+
+  const processPinFlowDigits = (value) => {
+    if (!pinFlow) return;
+    const { step, target, mode } = pinFlow;
+    if (step === 'current') {
+      if (value === currentPinFor(target)) goPinStep('new'); else failPinStep('PIN incorrecto.');
+    } else if (step === 'verify-pin') {
+      if (value === userPin) goPinStep('show'); else failPinStep('PIN incorrecto.');
+    } else if (step === 'new') {
+      if (target === 'app' && panicPin && value === panicPin) failPinStep('No puede ser igual al PIN de pánico.');
+      else if (mode === 'change' && value === currentPinFor(target)) failPinStep('El nuevo PIN debe ser distinto del actual.');
+      else goPinStep('confirm', { newPin: value });
+    } else if (step === 'confirm') {
+      if (value === pinFlow.newPin) {
+        applyNewPin(value);
+      } else {
+        goPinStep('new', { newPin: '' });
+        setPinFlowError('Los PIN no coinciden. Inténtalo de nuevo.');
+      }
+    }
+  };
+
+  const handlePinFlowKey = (key) => {
+    if (!pinFlow || pinFlowBusy) return;
+    if (key === 'del') { setPinFlowDigits((prev) => prev.slice(0, -1)); setPinFlowError(''); return; }
+    if (pinFlowDigits.length >= 4) return;
+    const value = pinFlowDigits + key;
+    setPinFlowDigits(value);
+    setPinFlowError('');
+    if (value.length === 4) setTimeout(() => processPinFlowDigits(value), 150);
+  };
+
+  const submitPinFlowText = async () => {
+    if (!pinFlow || pinFlowBusy) return;
+    const text = pinFlowText.trim();
+    if (!text) { setPinFlowError(pinFlow.step === 'code' ? 'Introduce tu código de rescate.' : 'Introduce tu contraseña.'); return; }
+    if (pinFlow.step === 'code') {
+      if (!rescueCode) { setPinFlowError('Esta cuenta aún no tiene código de rescate. Verifica con tu contraseña.'); return; }
+      if (normalizeRescueCode(text) === rescueCode) goPinStep('new', { usedCode: true });
+      else { setPinFlowError('Código de rescate incorrecto.'); if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error); }
+      return;
+    }
+    setPinFlowBusy(true);
+    const result = await verifyAccountPassword(text);
+    setPinFlowBusy(false);
+    if (result.ok) goPinStep(pinFlow.mode === 'rescue' ? 'show' : 'new');
+    else { setPinFlowError(result.error); if (isHapticEnabled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error); }
+  };
+
+  // --- Recuperación de contraseña desde el login ---
+  const closeRecovery = () => {
+    setRecStep(null);
+    setRecCode('');
+    setRecPassword('');
+    setRecConfirm('');
+    setRecError('');
+    setRecBusy(false);
+  };
+
+  const openRecovery = () => {
+    setRecEmail(inputEmail);
+    setRecCode('');
+    setRecPassword('');
+    setRecConfirm('');
+    setRecError('');
+    setRecStep('email');
+  };
+
+  const openNewPasswordStep = () => {
+    setRecCode('');
+    setRecPassword('');
+    setRecConfirm('');
+    setRecError('');
+    setRecStep('new-password');
+  };
+
+  const continueRecovery = async () => {
+    if (recBusy) return;
+    const email = normalizeEmail(recEmail);
+    if (!EMAIL_REGEX.test(email)) { setRecError('Introduce un correo electrónico válido.'); return; }
+    setRecError('');
+    setRecBusy(true);
+    try {
+      const accounts = await readJson(ACCOUNTS_KEY, []);
+      if (accounts.find((a) => a.email === email)) { setRecStep('local'); return; }
+      const sb = getSupabase();
+      if (!sb) { setRecError('No hay ninguna cuenta local con ese correo. Las cuentas en la nube necesitan que Supabase esté configurado.'); return; }
+      const options = {};
+      if (ExpoLinkingLib && ExpoLinkingLib.createURL) options.redirectTo = ExpoLinkingLib.createURL('auth-callback');
+      const { error } = await sb.auth.resetPasswordForEmail(email, options);
+      if (error && /rate|too many/i.test(String(error.message))) { setRecError('Demasiados intentos. Espera un momento e inténtalo de nuevo.'); return; }
+      setRecStep('sent'); // confirmación neutra: no revela si el correo existe
+    } catch (e) {
+      setRecError('No se pudo completar la operación. Inténtalo de nuevo.');
+    } finally {
+      setRecBusy(false);
+    }
+  };
+
+  const validateNewPasswords = () => {
+    if (recPassword.length < MIN_PASSWORD_LENGTH) return `La contraseña debe tener al menos ${MIN_PASSWORD_LENGTH} caracteres.`;
+    if (recPassword !== recConfirm) return 'Las contraseñas no coinciden.';
+    return '';
+  };
+
+  const submitLocalReset = async () => {
+    if (recBusy) return;
+    const email = normalizeEmail(recEmail);
+    if (!recCode.trim()) { setRecError('Introduce tu código de rescate.'); return; }
+    const passError = validateNewPasswords();
+    if (passError) { setRecError(passError); return; }
+    setRecBusy(true);
+    try {
+      const accounts = await readJson(ACCOUNTS_KEY, []);
+      const account = accounts.find((a) => a.email === email);
+      const data = account ? await readJson(dataKey(account.id), null) : null;
+      if (!account || !data || !data.rescueCode || normalizeRescueCode(recCode) !== data.rescueCode) {
+        setRecError('Código de rescate incorrecto.');
+        return;
+      }
+      const salt = randomHex(16);
+      const updated = accounts.map((a) => (a.id === account.id ? { ...a, salt, hash: hashPassword(recPassword, salt) } : a));
+      await Storage.setItem(ACCOUNTS_KEY, JSON.stringify(updated));
+      setInputEmail(email);
+      setInputPassword('');
+      setIsLogin(true);
+      setAuthErrors({ notice: 'Contraseña actualizada. Ya puedes iniciar sesión.' });
+      closeRecovery();
+    } catch (e) {
+      setRecError('No se pudo restablecer la contraseña.');
+    } finally {
+      setRecBusy(false);
+    }
+  };
+
+  const submitCloudNewPassword = async () => {
+    if (recBusy) return;
+    const passError = validateNewPasswords();
+    if (passError) { setRecError(passError); return; }
+    const sb = getSupabase();
+    if (!sb) { setRecError(cloudUnavailableMessage()); return; }
+    setRecBusy(true);
+    try {
+      const { error } = await sb.auth.updateUser({ password: recPassword });
+      if (error) { setRecError(mapCloudError(error)); return; }
+      try { await sb.auth.signOut({ scope: 'local' }); } catch (e) { /* sin sesión que cerrar */ }
+      setIsLogin(true);
+      setInputPassword('');
+      setAuthErrors({ notice: 'Contraseña actualizada. Inicia sesión con la nueva contraseña.' });
+      closeRecovery();
+    } catch (e) {
+      setRecError('No se pudo actualizar la contraseña.');
+    } finally {
+      setRecBusy(false);
+    }
+  };
+
+  // Enlace de recuperación de Supabase: evento PASSWORD_RECOVERY o URL de retorno con type=recovery
+  useEffect(() => {
+    const sb = getSupabase();
+    let authSub = null;
+    if (sb) {
+      const { data } = sb.auth.onAuthStateChange((event) => {
+        if (event === 'PASSWORD_RECOVERY') openNewPasswordStep();
+      });
+      authSub = data && data.subscription;
+    }
+    const handleUrl = async (url) => {
+      if (!url || !sb) return;
+      const params = parseUrlParams(url);
+      if (params.type !== 'recovery') return;
+      try {
+        if (params.access_token && params.refresh_token) await sb.auth.setSession({ access_token: params.access_token, refresh_token: params.refresh_token });
+        else if (params.code) await sb.auth.exchangeCodeForSession(params.code);
+        openNewPasswordStep();
+      } catch (e) {
+        console.warn('[Auth] No se pudo abrir el enlace de recuperación.');
+      }
+    };
+    Linking.getInitialURL().then(handleUrl).catch(() => {});
+    const linkSub = Linking.addEventListener('url', (event) => handleUrl(event.url));
+    return () => {
+      if (authSub && authSub.unsubscribe) authSub.unsubscribe();
+      if (linkSub && linkSub.remove) linkSub.remove();
+    };
+  }, []);
 
   const toggleCurrency = (currencyId) => {
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
@@ -1598,22 +2191,27 @@ const handlePinPress = (digit) => {
     };
   };
 
-  const getProgressData = () => {
-    if (activeDeposits.length === 0) return { id: null, name: 'Sin bóvedas', perc: 0, amount: 0, goal: 0 };
-    const mainDep = activeDeposits[0]; 
-    const amount = typeof mainDep.amount === 'string' ? parseFloat(mainDep.amount.replace(/,/g, '')) : (mainDep.amount || 0);
-    
-    let goal = customGoals[mainDep.id] || (Math.ceil(amount / 1000) * 1000);
+  // Saldo y meta de una bóveda concreta (meta personalizada o automática)
+  const getVaultGoalInfo = (dep) => {
+    const amount = typeof dep.amount === 'string' ? parseFloat(dep.amount.replace(/,/g, '')) : (dep.amount || 0);
+    let goal = customGoals[dep.id] || (Math.ceil(amount / 1000) * 1000);
     if (goal === 0) goal = 1000;
-    if (amount === goal && !customGoals[mainDep.id]) goal += 1000; 
-    
+    if (amount === goal && !customGoals[dep.id]) goal += 1000;
+    return { amount, goal };
+  };
+
+  const getProgressData = () => {
+    if (activeDeposits.length === 0) return { id: null, name: 'Sin bóvedas', perc: 0, amount: 0, goal: 0, reached: false };
+    const mainDep = activeDeposits.find(d => d.id === goalVaultId) || activeDeposits[0];
+    const { amount, goal } = getVaultGoalInfo(mainDep);
     const perc = Math.round((amount / goal) * 100);
-    return { 
-      id: mainDep.id, 
-      name: mainDep.name || 'Bóveda principal', 
-      perc: Math.min(perc, 100), 
-      amount, 
+    return {
+      id: mainDep.id,
+      name: mainDep.name || 'Bóveda principal',
+      perc: Math.max(0, Math.min(perc, 100)),
+      amount,
       goal,
+      reached: goal > 0 && amount >= goal,
       currencyId: mainDep.currencyId
     };
   };
@@ -1736,6 +2334,11 @@ const handlePinPress = (digit) => {
                   </TouchableOpacity>
                 </View>
                 {Boolean(authErrors.password) && <Text style={styles.authErrorText}>{authErrors.password}</Text>}
+                {isLogin && (
+                  <TouchableOpacity onPress={openRecovery} style={{ alignSelf: 'flex-end', marginTop: -6, marginBottom: 14 }} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+                    <Text style={[styles.footerLink, { fontSize: 13 }]}>¿Olvidaste tu contraseña?</Text>
+                  </TouchableOpacity>
+                )}
 
                 {!isLogin && (
                   <>
@@ -1875,7 +2478,7 @@ const handlePinPress = (digit) => {
 
         {/* PANTALLA 3: DASHBOARD DINÁMICO (PERSONAL / BUSINESS) */}
         {currentScreen === 'Dashboard' && (
-          <View style={[styles.dashboardContainer, { backgroundColor: theme.bg, paddingHorizontal: 0, paddingTop: 0 }]}>
+          <FadeSlideView key={appMode} style={[styles.dashboardContainer, { backgroundColor: theme.bg, paddingHorizontal: 0, paddingTop: 0 }]}>
             <ScrollView 
               showsVerticalScrollIndicator={false}
               contentContainerStyle={{ paddingBottom: 20, paddingHorizontal: 24, paddingTop: 38 }}
@@ -1884,9 +2487,9 @@ const handlePinPress = (digit) => {
               
               {/* --- CABECERA COMPARTIDA --- */}
               <View style={styles.dashHeader}>
-                <View>
-                  <Text style={styles.dashGreeting}>{getGreeting()},</Text>
-                  <Text style={styles.dashTitle}>{finalUserName}</Text>
+                <View style={{ flex: 1, marginRight: 12, justifyContent: 'center', alignSelf: 'stretch', paddingVertical: 4 }}>
+                  <Text style={styles.dashGreeting} numberOfLines={1}>{getGreeting()},</Text>
+                  <Text style={styles.dashTitle} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>{finalUserName}</Text>
                   
                   {/* INTERRUPTOR MAESTRO (Oculto para empleados) */}
                   {userPlan === 'business' && currentUser.role === 'admin' && (
@@ -1906,12 +2509,15 @@ const handlePinPress = (digit) => {
                     </View>
                   )}
                 </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                <LiveClock theme={theme} />
                 <TouchableOpacity style={styles.avatarBtn} onPress={openSettings} activeOpacity={0.8}>
                   <Image source={require('./assets/image_e9d0a5.jpg')} style={[styles.avatarImage, { borderColor: theme.accent }]} />
                   <View style={[styles.avatarBadge, { backgroundColor: theme.accent }]}>
                     <FontAwesome5 name="cog" size={15} color="#111A42" />
                   </View>
                 </TouchableOpacity>
+                </View>
               </View>
 
               {/* --- TARJETA DE SALDO COMPARTIDA --- */}
@@ -1961,7 +2567,7 @@ const handlePinPress = (digit) => {
                 /* --- LAYOUT 1: MODO PERSONAL (El de siempre, pero teñido) --- */
                 <>
                   {/* 1. Mis depósitos */}
-                  <TouchableOpacity 
+                  <ScaleTouchable 
                     style={[styles.premiumCard, { flexDirection: 'row', alignItems: 'center', padding: 20, marginTop: 2, backgroundColor: theme.cardBg, borderWidth: 1, borderColor: theme.cardBorder }]}
                     onPress={() => { LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut); setCurrentScreen('DepositsList'); }}
                     activeOpacity={0.8}
@@ -1974,7 +2580,7 @@ const handlePinPress = (digit) => {
                       <Text style={{ color: theme.textSub, fontSize: 13 }}>Gestionar efectivo y bóvedas</Text>
                     </View>
                     <Ionicons name="chevron-forward" size={24} color={theme.accent} />
-                  </TouchableOpacity>
+                  </ScaleTouchable>
 
                   {/* 2. Análisis de Efectivo (Carrusel Personal) */}
                   <View style={[styles.premiumCard, { paddingHorizontal: 0, paddingVertical: 18, marginTop: 2, backgroundColor: theme.cardBg, borderColor: theme.cardBorder }]}>
@@ -2050,24 +2656,37 @@ const handlePinPress = (digit) => {
                       >
                         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                           <Text style={{ color: theme.textMain, fontSize: 13, fontWeight: '600' }}>Objetivos de ahorro</Text>
-                          {userPlan !== 'basic' && <View style={{backgroundColor: theme.iconBg, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8}}><Text style={{color: theme.accent, fontSize: 10, fontWeight: 'bold'}}>EDITAR META</Text></View>}
+                          {userPlan !== 'basic' && (progressData.reached
+                            ? <View style={{flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(16, 185, 129, 0.18)', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8}}><Ionicons name="checkmark-circle" size={12} color="#10B981" style={{marginRight: 4}} /><Text style={{color: '#10B981', fontSize: 10, fontWeight: 'bold'}}>Meta cumplida</Text></View>
+                            : <View style={{backgroundColor: theme.iconBg, paddingHorizontal: 8, paddingVertical: 4, borderRadius: 8}}><Text style={{color: theme.accent, fontSize: 10, fontWeight: 'bold'}}>Editar meta</Text></View>)}
                         </View>
                         
                         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
                           <View style={{flexDirection: 'row', alignItems: 'center', flex: 1}}>
                             <Text style={{ color: theme.textSub, fontSize: 12, flexShrink: 1 }} numberOfLines={1}>{progressData.name}</Text>
+                            {activeDeposits.length > 1 && (
+                              <TouchableOpacity
+                                hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                                style={{ marginLeft: 6 }}
+                                onPress={() => {
+                                  const idx = activeDeposits.findIndex(d => d.id === progressData.id);
+                                  setGoalVaultId(activeDeposits[(idx + 1) % activeDeposits.length].id);
+                                  if (isHapticEnabled) Haptics.selectionAsync();
+                                }}
+                              >
+                                <Ionicons name="swap-horizontal" size={14} color={theme.accent} />
+                              </TouchableOpacity>
+                            )}
                             {progressData.id !== null && (
                               <Text style={{ color: theme.textSub, fontSize: 10, marginLeft: 6 }}>
                                 ({progressData.amount.toLocaleString('en-US', {maximumFractionDigits: 0})} / {progressData.goal.toLocaleString('en-US', {maximumFractionDigits: 0})})
                               </Text>
                             )}
                           </View>
-                          <Text style={{ color: theme.accent, fontSize: 12, fontWeight: 'bold', marginLeft: 8 }}>{progressData.perc}%</Text>
+                          <Text style={{ color: progressData.reached ? '#10B981' : theme.accent, fontSize: 12, fontWeight: 'bold', marginLeft: 8 }}>{progressData.perc}%</Text>
                         </View>
                         
-                        <View style={{ height: 12, backgroundColor: theme.iconBg, borderRadius: 6, overflow: 'hidden' }}>
-                           <View style={{ width: `${progressData.perc}%`, height: '100%', backgroundColor: theme.accent, borderRadius: 6 }} />
-                        </View>
+                        <GoalProgressBar perc={progressData.perc} reached={progressData.reached} accent={theme.accent} trackColor={theme.iconBg} />
                       </TouchableOpacity>
 
                       {/* GRÁFICO 3: ECOSISTEMA */}
@@ -2653,12 +3272,12 @@ const handlePinPress = (digit) => {
             </View>
             )}
 
-          </View>
+          </FadeSlideView>
         )}
 
         {/* PANTALLA 1A: MIS DEPÓSITOS */}
         {currentScreen === 'DepositsList' && (
-          <View style={styles.depositsContainer}>
+          <FadeSlideView style={styles.depositsContainer}>
             <View style={styles.depositsHeaderRow}>
               <TouchableOpacity 
                 onPress={() => {
@@ -2743,7 +3362,7 @@ const handlePinPress = (digit) => {
             </ScrollView>
 
             <View style={[styles.bottomBarDeposits, { backgroundColor: appMode === 'business' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(17, 26, 66, 0.95)', borderTopColor: theme.cardBorder }]}>
-              <TouchableOpacity 
+              <ScaleTouchable 
                 style={[styles.createDepositButton, { backgroundColor: theme.accent, shadowColor: theme.accent }]} 
                 onPress={() => {
                   if (userPlan === 'basic' && deposits.length >= 2) {
@@ -2764,14 +3383,14 @@ const handlePinPress = (digit) => {
               >
                 <Text style={[styles.createDepositButtonText, { color: theme.bg }]}>CREAR DEPÓSITO</Text>
                 <Ionicons name="add" size={20} color={theme.bg} style={{marginLeft: 8}} />
-              </TouchableOpacity>
+              </ScaleTouchable>
             </View>
-  </View>
+  </FadeSlideView>
 )}
 
 {/* PANTALLA 2A: DETALLE / EDICIÓN DE DEPÓSITO */}
         {currentScreen === 'DepositDetail' && (
-          <View style={styles.detailContainer}>
+          <FadeSlideView style={styles.detailContainer}>
             <ScrollView showsVerticalScrollIndicator={false} nestedScrollEnabled={true} contentContainerStyle={{ paddingBottom: 130 }}>
             <TouchableOpacity 
               onPress={() => {
@@ -2801,9 +3420,11 @@ const handlePinPress = (digit) => {
             <View style={styles.balanceSection}>
               <Text style={styles.balanceMiniLabel}>SALDO</Text>
               <View style={{ flexDirection: 'row', alignItems: 'baseline' }}>
-                <Text style={[styles.balanceBigAmount, { color: theme.textMain }]}>
-                  {activeDeposit.amount.toLocaleString('en-US', {minimumFractionDigits: 2})}{' '}
-                </Text>
+                <CurrencyPulse currencyId={activeDeposit.currencyId}>
+                  <Text style={[styles.balanceBigAmount, { color: theme.textMain }]}>
+                    {activeDeposit.amount.toLocaleString('en-US', {minimumFractionDigits: 2})}{' '}
+                  </Text>
+                </CurrencyPulse>
                 <TouchableOpacity 
                   onPress={() => {
                     if (selectedCurrencies.length <= 1) return;
@@ -2819,7 +3440,10 @@ const handlePinPress = (digit) => {
                   activeOpacity={0.7}
                   style={{ flexDirection: 'row', alignItems: 'center' }}
                 >
-                  <Text style={[styles.balanceCurrency, { color: theme.accent }]}>{CURRENCIES.find(c => c.id === activeDeposit.currencyId)?.symbol}</Text>
+                  <CurrencySwap currencyId={activeDeposit.currencyId} theme={theme} />
+                  <CurrencyPulse currencyId={activeDeposit.currencyId}>
+                    <Text style={[styles.balanceCurrency, { color: theme.accent }]}>{CURRENCIES.find(c => c.id === activeDeposit.currencyId)?.symbol}</Text>
+                  </CurrencyPulse>
                   {selectedCurrencies.length > 1 && (
                     <Ionicons name="sync-outline" size={22} color={theme.accent} style={{ marginLeft: 6 }} />
                   )}
@@ -2938,7 +3562,7 @@ const handlePinPress = (digit) => {
             </ScrollView>
 
             <View style={[styles.bottomBarDeposits, { backgroundColor: appMode === 'business' ? 'rgba(15, 23, 42, 0.95)' : 'rgba(17, 26, 66, 0.95)', borderTopColor: theme.cardBorder }]}>
-              <TouchableOpacity 
+              <ScaleTouchable 
                 style={[styles.createDepositButton, { backgroundColor: theme.accent, shadowColor: theme.accent }]} 
                 onPress={() => {
                   setOperationType('in');
@@ -2950,9 +3574,9 @@ const handlePinPress = (digit) => {
               >
                 <Ionicons name="swap-vertical" size={20} color={theme.bg} style={{marginRight: 8}} />
                 <Text style={[styles.createDepositButtonText, { color: theme.bg }]}>INGRESAR / RETIRAR</Text>
-              </TouchableOpacity>
+              </ScaleTouchable>
             </View>
-          </View>
+          </FadeSlideView>
         )}
 {/* --- PANTALLA EXCLUSIVA BUSINESS: CIERRE DE CAJA --- */}
         {currentScreen === 'CashRegisterClose' && (
@@ -3452,7 +4076,7 @@ const handlePinPress = (digit) => {
 
         {/* PANTALLA 4: CONFIGURACIÓN */}
         {currentScreen === 'Settings' && (
-          <View style={styles.settingsScreenContainer}>
+          <FadeSlideView style={styles.settingsScreenContainer}>
             <View style={styles.settingsHeader}>
               <TouchableOpacity 
                 onPress={() => {
@@ -3602,13 +4226,13 @@ const handlePinPress = (digit) => {
                 </TouchableOpacity>
               </View>
             </ScrollView>
-          </View>
+          </FadeSlideView>
         )}
         
 {/* --- PANTALLA EXCLUSIVA: CENTRO DE EXPORTACIÓN --- */}
         {/* --- PANTALLA EXCLUSIVA: CENTRO DE EXPORTACIÓN --- */}
         {currentScreen === 'ExportCenter' && (
-          <View style={[styles.settingsScreenContainer, { paddingHorizontal: 0 }]}>
+          <FadeSlideView style={[styles.settingsScreenContainer, { paddingHorizontal: 0 }]}>
             
             <View style={[styles.settingsHeader, { marginBottom: 10, paddingHorizontal: 24 }]}>
               <TouchableOpacity 
@@ -3815,12 +4439,12 @@ const handlePinPress = (digit) => {
               );
             })()}
 
-          </View>
+          </FadeSlideView>
         )}
 
       {/* PANTALLA 5: SEGURIDAD */}
         {currentScreen === 'Security' && (
-          <View style={styles.settingsScreenContainer}>
+          <FadeSlideView style={styles.settingsScreenContainer}>
             <View style={styles.settingsHeader}>
               <TouchableOpacity 
                 onPress={() => {
@@ -3882,6 +4506,32 @@ const handlePinPress = (digit) => {
                     </View>
                   </>
                 )}
+              </View>
+
+              <Text style={styles.settingsSectionTitle}>Pins y recuperación</Text>
+              <View style={styles.settingsBlock}>
+                {isPinEnabled && (
+                  <>
+                    <TouchableOpacity style={styles.settingsRow} onPress={() => openPinFlow('app', 'change')}>
+                      <Text style={styles.settingsRowLabel}>Cambiar PIN de acceso</Text>
+                      <Ionicons name="chevron-forward" size={20} color="#64748B" />
+                    </TouchableOpacity>
+                    <View style={styles.settingsDividerInternal} />
+                  </>
+                )}
+                {Boolean(masterPin) && userPlan === 'business' && currentUser.role === 'admin' && (
+                  <>
+                    <TouchableOpacity style={styles.settingsRow} onPress={() => openPinFlow('master', 'change')}>
+                      <Text style={styles.settingsRowLabel}>Cambiar PIN maestro de negocio</Text>
+                      <Ionicons name="chevron-forward" size={20} color="#64748B" />
+                    </TouchableOpacity>
+                    <View style={styles.settingsDividerInternal} />
+                  </>
+                )}
+                <TouchableOpacity style={styles.settingsRow} onPress={() => openPinFlow('app', 'rescue')}>
+                  <Text style={styles.settingsRowLabel}>Código de rescate</Text>
+                  <Ionicons name="key-outline" size={20} color="#64748B" />
+                </TouchableOpacity>
               </View>
 
               {isPinEnabled && (
@@ -3953,11 +4603,11 @@ const handlePinPress = (digit) => {
                 </>
               )}
             </ScrollView>
-          </View>
+          </FadeSlideView>
         )}
       {/* PANTALLA DE PLANES */}
       {currentScreen === 'Plans' && (
-        <View style={styles.settingsScreenContainer}>
+        <FadeSlideView style={styles.settingsScreenContainer}>
           <ScrollView showsVerticalScrollIndicator={false} nestedScrollEnabled contentContainerStyle={{ paddingBottom: 0 }}>
           <View style={[styles.settingsHeader, { marginBottom: 10 }]}>
             <TouchableOpacity 
@@ -4135,11 +4785,11 @@ const handlePinPress = (digit) => {
             </View>
           </ScrollView>
           </ScrollView>
-        </View>
+        </FadeSlideView>
       )}  
       {/* PANTALLA 6: MENÚ CENTRO DE AYUDA */}
         {currentScreen === 'HelpCenter' && (
-          <View style={styles.settingsScreenContainer}>
+          <FadeSlideView style={styles.settingsScreenContainer}>
             <View style={styles.settingsHeader}>
               <TouchableOpacity 
                 onPress={() => {
@@ -4191,12 +4841,12 @@ const handlePinPress = (digit) => {
                 <Ionicons name="open-outline" size={20} color="#64748B" />
               </TouchableOpacity>
             </View>
-          </View>
+          </FadeSlideView>
         )}
 
         {/* PANTALLA 7: CHATBOT */}
         {currentScreen === 'ChatBot' && (
-          <View style={styles.settingsScreenContainer}>
+          <FadeSlideView style={styles.settingsScreenContainer}>
             <View style={[styles.settingsHeader, { marginBottom: 10 }]}>
               <TouchableOpacity 
                 onPress={() => {
@@ -4258,11 +4908,11 @@ const handlePinPress = (digit) => {
                 ))}
               </ScrollView>
             </View>
-          </View>
+          </FadeSlideView>
         )}
       {/* PANTALLA 8: ¿QUIÉNES SOMOS? (Manifiesto) */}
         {currentScreen === 'AboutUs' && (
-          <View style={styles.settingsScreenContainer}>
+          <FadeSlideView style={styles.settingsScreenContainer}>
             <View style={styles.settingsHeader}>
               <TouchableOpacity 
                 onPress={() => {
@@ -4334,7 +4984,7 @@ const handlePinPress = (digit) => {
               </View>
 
             </ScrollView>
-          </View>
+          </FadeSlideView>
         )}  
       {/* --- MODAL FLOTANTE DE AJUSTES --- */}
       <Modal animationType="none" transparent={true} visible={isSettingsVisible} onRequestClose={() => closeSettings()}>
@@ -4556,9 +5206,9 @@ const handlePinPress = (digit) => {
               })}
             </ScrollView>
 
-            <TouchableOpacity style={[styles.confirmBtn, getOperationTotal() === 0 && styles.confirmBtnDisabled]} onPress={confirmOperation}>
+            <ScaleTouchable style={[styles.confirmBtn, getOperationTotal() === 0 && styles.confirmBtnDisabled]} onPress={confirmOperation}>
               <Text style={styles.confirmBtnText}>CONFIRMAR {operationType === 'in' ? 'INGRESO' : 'RETIRADA'}</Text>
-            </TouchableOpacity>
+            </ScaleTouchable>
 
           </View>
         </View>
@@ -4626,11 +5276,36 @@ const handlePinPress = (digit) => {
                 <Ionicons name="close" size={24} color="#64748B" />
               </TouchableOpacity>
             </View>
-            <Text style={styles.infoModalTitle}>FIJAR META DE AHORRO</Text>
+            <Text style={styles.infoModalTitle}>Editar meta</Text>
             
             <Text style={styles.infoModalText}>
-              Define tu objetivo económico para la bóveda "{progressData.name}". El gráfico del Dashboard se adaptará en tiempo real.
+              Elige la bóveda y define su objetivo. El gráfico del inicio se adaptará en tiempo real.
             </Text>
+
+            <ScrollView horizontal nestedScrollEnabled showsHorizontalScrollIndicator={false} style={{ marginBottom: 20, flexGrow: 0 }} contentContainerStyle={{ paddingRight: 8 }}>
+              {activeDeposits.map((dep) => {
+                const info = getVaultGoalInfo(dep);
+                const symbol = CURRENCIES.find(c => c.id === dep.currencyId)?.symbol || '€';
+                const isSelected = dep.id === progressData.id;
+                return (
+                  <TouchableOpacity
+                    key={`goal-vault-${dep.id}`}
+                    activeOpacity={0.85}
+                    onPress={() => {
+                      setGoalVaultId(dep.id);
+                      setTempGoalInput(String(Math.round(info.goal || 0)));
+                      if (isHapticEnabled) Haptics.selectionAsync();
+                    }}
+                    style={{ minWidth: 130, marginRight: 10, paddingVertical: 10, paddingHorizontal: 12, borderRadius: 14, borderWidth: 1.5, borderColor: isSelected ? '#C48A76' : 'rgba(216, 216, 218, 0.15)', backgroundColor: isSelected ? 'rgba(196, 138, 118, 0.15)' : 'rgba(216, 216, 218, 0.04)' }}
+                  >
+                    <Text style={{ color: isSelected ? '#C48A76' : '#D8D8DA', fontSize: 13, fontWeight: '800' }} numberOfLines={1}>{dep.name || 'Bóveda sin nombre'}</Text>
+                    <Text style={{ color: '#94A3B8', fontSize: 11, marginTop: 4 }}>Saldo: {info.amount.toLocaleString('en-US', { maximumFractionDigits: 0 })} {symbol}</Text>
+                    <Text style={{ color: '#94A3B8', fontSize: 11 }}>Meta: {info.goal.toLocaleString('en-US', { maximumFractionDigits: 0 })} {symbol}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
             
             <View style={[styles.conceptInputWrapper, { borderColor: '#C48A76', borderWidth: 1, backgroundColor: 'rgba(17, 26, 66, 0.8)', height: 60, marginBottom: 30 }]}>
               <Text style={{color: '#C48A76', fontSize: 24, marginRight: 10, fontWeight: 'bold'}}>
@@ -4659,7 +5334,7 @@ const handlePinPress = (digit) => {
                 }
               }}
             >
-              <Text style={[styles.planBtnText, { color: '#111A42' }]}>GUARDAR OBJETIVO</Text>
+              <Text style={[styles.planBtnText, { color: '#111A42' }]}>Guardar objetivo</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -5364,6 +6039,12 @@ const handlePinPress = (digit) => {
               ))}
             </View>
             
+            {lockMode === 'unlock' && (
+              <TouchableOpacity style={{ marginTop: 24, padding: 10 }} onPress={() => openPinFlow('app', 'reset')}>
+                <Text style={{ color: '#94A3B8', fontSize: 14, fontWeight: '600' }}>¿Olvidaste tu PIN?</Text>
+              </TouchableOpacity>
+            )}
+
             {/* Botón de Cancelar para configuraciones */}
             {(lockMode === 'setup' || lockMode === 'panic-setup') && (
               <TouchableOpacity 
@@ -5420,8 +6101,212 @@ const handlePinPress = (digit) => {
               </TouchableOpacity>
             ))}
           </View>
+          <TouchableOpacity style={{ marginTop: 16, padding: 10 }} onPress={() => openPinFlow('master', 'reset')}>
+            <Text style={{ color: '#94A3B8', fontSize: 14, fontWeight: '600' }}>¿Olvidaste tu PIN?</Text>
+          </TouchableOpacity>
         </View>
       </Modal>
+
+      {/* --- MODAL: CAMBIAR / RECUPERAR / CONSULTAR PINS (va después de los demás para quedar por encima) --- */}
+      <Modal visible={pinFlow !== null} transparent={false} animationType="fade" statusBarTranslucent onRequestClose={closePinFlow}>
+        <View style={{ flex: 1, backgroundColor: '#111A42', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 24 }}>
+          {pinFlow && (
+            <>
+              <Ionicons name={pinFlow.mode === 'rescue' ? 'key' : 'keypad'} size={44} color="#C48A76" style={{ marginBottom: 16 }} />
+              <Text style={{ color: '#FFFFFF', fontSize: 22, fontWeight: '800', marginBottom: 8, textAlign: 'center' }}>
+                {pinFlow.mode === 'reset' ? '¿Olvidaste tu PIN?' : pinFlow.mode === 'rescue' ? 'Código de rescate' : (pinFlow.target === 'master' ? 'Cambiar PIN maestro de negocio' : 'Cambiar PIN de acceso')}
+              </Text>
+              <Text style={{ color: '#94A3B8', fontSize: 14, textAlign: 'center', marginBottom: 20, paddingHorizontal: 16 }}>
+                {{
+                  current: 'Introduce tu PIN actual',
+                  new: 'Introduce el nuevo PIN de 4 dígitos',
+                  confirm: 'Repite el nuevo PIN para confirmarlo',
+                  'verify-pin': 'Introduce tu PIN actual para ver el código',
+                  'verify-password': 'Introduce la contraseña de tu cuenta para ver el código',
+                  method: 'Elige cómo quieres verificar que eres tú',
+                  password: 'Introduce la contraseña de tu cuenta',
+                  code: 'Introduce tu código de rescate',
+                  show: 'Guárdalo en un lugar seguro. Quien lo tenga puede restablecer tus PIN.',
+                }[pinFlow.step]}
+              </Text>
+              <Text style={{ color: '#F44336', fontSize: 13, fontWeight: '700', minHeight: 20, marginBottom: 12, textAlign: 'center' }}>{pinFlowError}</Text>
+
+              {['current', 'new', 'confirm', 'verify-pin'].includes(pinFlow.step) && (
+                <>
+                  <View style={{ flexDirection: 'row', marginBottom: 28 }}>
+                    {[0, 1, 2, 3].map((i) => (
+                      <View key={i} style={{ width: 16, height: 16, borderRadius: 8, backgroundColor: pinFlowDigits.length > i ? '#C48A76' : 'rgba(196, 138, 118, 0.2)', marginHorizontal: 12 }} />
+                    ))}
+                  </View>
+                  <View style={{ width: 280, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center' }}>
+                    {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'].map((key, idx) => (
+                      <TouchableOpacity
+                        key={idx}
+                        disabled={key === ''}
+                        style={{ width: 70, height: 70, margin: 7, borderRadius: 35, backgroundColor: key !== '' && key !== 'del' ? 'rgba(255,255,255,0.05)' : 'transparent', justifyContent: 'center', alignItems: 'center' }}
+                        onPress={() => handlePinFlowKey(key)}
+                      >
+                        {key === 'del' ? <Ionicons name="backspace-outline" size={26} color="#D8D8DA" /> : <Text style={{ color: '#FFFFFF', fontSize: 28, fontWeight: '500' }}>{key}</Text>}
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </>
+              )}
+
+              {pinFlow.step === 'method' && (
+                <View style={{ width: '100%', maxWidth: 360 }}>
+                  <TouchableOpacity style={{ backgroundColor: '#C48A76', borderRadius: 14, paddingVertical: 14, alignItems: 'center', marginBottom: 12 }} onPress={() => goPinStep('password')}>
+                    <Text style={{ color: '#111A42', fontSize: 15, fontWeight: '800' }}>Verificar con mi contraseña</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity style={{ borderRadius: 14, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: '#C48A76' }} onPress={() => goPinStep('code')}>
+                    <Text style={{ color: '#C48A76', fontSize: 15, fontWeight: '800' }}>Usar mi código de rescate</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {['password', 'code', 'verify-password'].includes(pinFlow.step) && (
+                <View style={{ width: '100%', maxWidth: 360 }}>
+                  <View style={[styles.conceptInputWrapper, { borderColor: '#C48A76', borderWidth: 1 }]}>
+                    <TextInput
+                      style={styles.conceptInput}
+                      value={pinFlowText}
+                      onChangeText={(t) => { setPinFlowText(t); setPinFlowError(''); }}
+                      placeholder={pinFlow.step === 'code' ? 'Código de rescate' : 'Contraseña'}
+                      placeholderTextColor="#64748B"
+                      secureTextEntry={pinFlow.step !== 'code'}
+                      autoCapitalize={pinFlow.step === 'code' ? 'characters' : 'none'}
+                      autoCorrect={false}
+                      autoFocus
+                    />
+                  </View>
+                  <TouchableOpacity style={{ backgroundColor: '#C48A76', borderRadius: 14, paddingVertical: 14, alignItems: 'center', opacity: pinFlowBusy ? 0.6 : 1 }} onPress={submitPinFlowText} disabled={pinFlowBusy}>
+                    <Text style={{ color: '#111A42', fontSize: 15, fontWeight: '800' }}>{pinFlowBusy ? 'Verificando...' : 'Verificar'}</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              {pinFlow.step === 'show' && (
+                <View style={{ width: '100%', maxWidth: 360, alignItems: 'center' }}>
+                  <View style={{ backgroundColor: 'rgba(196, 138, 118, 0.12)', borderWidth: 1, borderColor: '#C48A76', borderRadius: 16, paddingVertical: 20, paddingHorizontal: 28, marginBottom: 20 }}>
+                    <Text style={{ color: '#FFFFFF', fontSize: 30, fontWeight: '900', letterSpacing: 4, fontVariant: ['tabular-nums'] }}>{formatRescueCode(rescueCode)}</Text>
+                  </View>
+                  <TouchableOpacity
+                    style={{ width: '100%', borderRadius: 14, paddingVertical: 14, alignItems: 'center', borderWidth: 1, borderColor: '#C48A76', marginBottom: 12 }}
+                    onPress={() => {
+                      Alert.alert('Generar código nuevo', 'El código actual dejará de funcionar.', [
+                        { text: 'Cancelar', style: 'cancel' },
+                        { text: 'Generar', style: 'destructive', onPress: () => { const c = regenerateRescueCode(); closePinFlow(); setTimeout(() => setRescueModal({ visible: true, code: c, title: 'Guarda tu nuevo código de rescate' }), 400); } },
+                      ]);
+                    }}
+                  >
+                    <Text style={{ color: '#C48A76', fontSize: 15, fontWeight: '800' }}>Generar código nuevo</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+
+              <TouchableOpacity style={{ marginTop: 20, padding: 10 }} onPress={closePinFlow}>
+                <Text style={{ color: pinFlow.step === 'show' ? '#C48A76' : '#F44336', fontSize: 15, fontWeight: '700' }}>{pinFlow.step === 'show' ? 'Cerrar' : 'Cancelar'}</Text>
+              </TouchableOpacity>
+            </>
+          )}
+        </View>
+      </Modal>
+
+      {/* --- MODAL: RECUPERAR CONTRASEÑA --- */}
+      <Modal visible={recStep !== null} transparent animationType="fade" statusBarTranslucent onRequestClose={closeRecovery}>
+        <View style={styles.infoModalOverlay}>
+          <View style={styles.infoModalContent}>
+            <View style={styles.infoModalHeader}>
+              <Ionicons name="lock-open-outline" size={28} color="#C48A76" />
+              <TouchableOpacity onPress={closeRecovery} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
+                <Ionicons name="close" size={24} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.infoModalTitle}>{recStep === 'new-password' ? 'Nueva contraseña' : 'Recuperar contraseña'}</Text>
+
+            {recStep === 'email' && (
+              <>
+                <Text style={styles.infoModalText}>Introduce el correo de tu cuenta.</Text>
+                <View style={[styles.conceptInputWrapper, { borderColor: '#C48A76', borderWidth: 1 }]}>
+                  <TextInput style={styles.conceptInput} value={recEmail} onChangeText={(t) => { setRecEmail(t); setRecError(''); }} placeholder="Correo electrónico" placeholderTextColor="#64748B" keyboardType="email-address" autoCapitalize="none" autoCorrect={false} />
+                </View>
+              </>
+            )}
+
+            {recStep === 'local' && (
+              <>
+                <Text style={styles.infoModalText}>Las cuentas básicas son locales y no envían correos. Restablece la contraseña con el código de rescate de tu cuenta.</Text>
+                <View style={[styles.conceptInputWrapper, { borderColor: '#C48A76', borderWidth: 1, marginBottom: 12 }]}>
+                  <TextInput style={styles.conceptInput} value={recCode} onChangeText={(t) => { setRecCode(t); setRecError(''); }} placeholder="Código de rescate" placeholderTextColor="#64748B" autoCapitalize="characters" autoCorrect={false} />
+                </View>
+              </>
+            )}
+
+            {(recStep === 'local' || recStep === 'new-password') && (
+              <>
+                <View style={[styles.conceptInputWrapper, { borderColor: 'rgba(216, 216, 218, 0.2)', borderWidth: 1, marginBottom: 12 }]}>
+                  <TextInput style={styles.conceptInput} value={recPassword} onChangeText={(t) => { setRecPassword(t); setRecError(''); }} placeholder="Nueva contraseña" placeholderTextColor="#64748B" secureTextEntry autoCapitalize="none" autoCorrect={false} />
+                </View>
+                <View style={[styles.conceptInputWrapper, { borderColor: 'rgba(216, 216, 218, 0.2)', borderWidth: 1 }]}>
+                  <TextInput style={styles.conceptInput} value={recConfirm} onChangeText={(t) => { setRecConfirm(t); setRecError(''); }} placeholder="Confirmar contraseña" placeholderTextColor="#64748B" secureTextEntry autoCapitalize="none" autoCorrect={false} />
+                </View>
+              </>
+            )}
+
+            {recStep === 'sent' && (
+              <Text style={styles.infoModalText}>Si existe una cuenta en la nube con ese correo, recibirás un enlace para restablecer la contraseña. Revisa también la carpeta de spam.</Text>
+            )}
+
+            {Boolean(recError) && <Text style={{ color: '#F44336', fontSize: 13, fontWeight: '700', marginBottom: 12 }}>{recError}</Text>}
+
+            {recStep === 'sent' ? (
+              <TouchableOpacity style={styles.infoModalBtn} onPress={closeRecovery}><Text style={styles.infoModalBtnText}>Entendido</Text></TouchableOpacity>
+            ) : (
+              <TouchableOpacity
+                style={[styles.infoModalBtn, recBusy && { opacity: 0.6 }]}
+                disabled={recBusy}
+                onPress={recStep === 'email' ? continueRecovery : recStep === 'local' ? submitLocalReset : submitCloudNewPassword}
+              >
+                <Text style={styles.infoModalBtnText}>{recBusy ? 'Un momento...' : (recStep === 'email' ? 'Continuar' : 'Guardar contraseña')}</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      </Modal>
+
+      {/* --- MODAL: CÓDIGO DE RESCATE (va el último para quedar por encima) --- */}
+      <Modal visible={rescueModal.visible} transparent animationType="fade" statusBarTranslucent onRequestClose={() => setRescueModal((prev) => ({ ...prev, visible: false }))}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(2, 6, 23, 0.85)', justifyContent: 'center', alignItems: 'center', paddingHorizontal: 24 }}>
+          <View style={{ width: '100%', maxWidth: 380, backgroundColor: theme.bg, borderRadius: 24, borderWidth: 1, borderColor: theme.cardBorder, padding: 24, alignItems: 'center' }}>
+            <View style={{ width: 60, height: 60, borderRadius: 30, backgroundColor: theme.iconBg, justifyContent: 'center', alignItems: 'center', marginBottom: 16 }}>
+              <Ionicons name="shield-checkmark-outline" size={30} color={theme.accent} />
+            </View>
+            <Text style={{ color: theme.textMain, fontSize: 20, fontWeight: '800', textAlign: 'center', marginBottom: 10 }}>{rescueModal.title}</Text>
+            <Text style={{ color: theme.textSub, fontSize: 14, lineHeight: 21, textAlign: 'center', marginBottom: 20 }}>Te servirá para restablecer tus PIN o tu contraseña si los olvidas.</Text>
+            <View style={{ width: '100%', backgroundColor: 'rgba(255, 255, 255, 0.05)', borderWidth: 1, borderColor: theme.accent, borderRadius: 16, paddingVertical: 18, alignItems: 'center', marginBottom: 16 }}>
+              <Text selectable style={{ color: theme.textMain, fontSize: 30, fontWeight: '900', letterSpacing: 5, fontVariant: ['tabular-nums'], fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' }}>{formatRescueCode(rescueModal.code)}</Text>
+            </View>
+            <Text style={{ color: theme.textSub, fontSize: 12, textAlign: 'center', marginBottom: 20 }}>Puedes consultarlo después en Seguridad.</Text>
+            <TouchableOpacity
+              style={{ width: '100%', backgroundColor: theme.accent, borderRadius: 14, paddingVertical: 14, alignItems: 'center', marginBottom: 10 }}
+              activeOpacity={0.85}
+              onPress={() => setRescueModal((prev) => ({ ...prev, visible: false }))}
+            >
+              <Text style={{ color: theme.bg, fontSize: 15, fontWeight: '800' }}>Entendido</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{ paddingVertical: 8, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center' }}
+              activeOpacity={0.7}
+              onPress={() => { Share.share({ message: `Mi código de rescate de Suelto: ${formatRescueCode(rescueModal.code)}` }).catch(() => {}); }}
+            >
+              <Ionicons name="share-outline" size={16} color={theme.textSub} style={{ marginRight: 6 }} />
+              <Text style={{ color: theme.textSub, fontSize: 13, fontWeight: '600' }}>Compartir código</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {loginLoading && <LoginLoadingOverlay theme={theme} onFinished={handleLoginLoadingFinished} />}
 
       </SafeAreaView>
 
@@ -5513,8 +6398,8 @@ const styles = StyleSheet.create({
 
   dashboardContainer: { flex: 1, paddingHorizontal: 24, paddingTop: 38 }, 
   dashHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 },
-  dashGreeting: { fontSize: 16, color: '#94A3B8', marginBottom: 4 },
-  dashTitle: { fontSize: 26, fontWeight: '800', color: '#D8D8DA', letterSpacing: 0.5 },
+  dashGreeting: { fontSize: 18, lineHeight: 22, fontWeight: '600', color: '#94A3B8', marginBottom: 2 },
+  dashTitle: { fontSize: 30, lineHeight: 36, fontWeight: '800', color: '#D8D8DA', letterSpacing: 0.5 },
   avatarBtn: { position: 'relative', padding: 6, marginRight: -2 },
   avatarImage: { width: 50, height: 50, borderRadius: 25, borderWidth: 2, borderColor: '#C48A76' },
   avatarBadge: { position: 'absolute', bottom: -4, right: -4, width: 26, height: 26, backgroundColor: '#C48A76', borderRadius: 13, borderWidth: 2, borderColor: '#111A42', justifyContent: 'center', alignItems: 'center' },
